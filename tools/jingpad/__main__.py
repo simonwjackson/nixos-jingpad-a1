@@ -170,7 +170,8 @@ def install(a):
                     say(f"sent {sent >> 20} of {size >> 20} MiB")
 
     # The tablet fills the whole file before it reads the image.
-    for piece in a.rescue.stream(f"jingpad install {size} {digest.hexdigest()} {mib}", pieces(), limit=3600):
+    command = f"jingpad install {size} {digest.hexdigest()} {mib}"
+    for piece in a.rescue.stream(command, pieces(), limit=3600, counts=True):
         sys.stdout.write(piece.decode(errors="replace"))
         sys.stdout.flush()
     say(f"\nThat took {int(time.monotonic() - start)} seconds")

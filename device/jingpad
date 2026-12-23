@@ -103,6 +103,7 @@ install() {
   map_root rw || stop "cannot map the new file: $(cat /tmp/map-error 2> /dev/null)"
   echo "writing the system"
   head -c "$bytes" | dd of="$dm" bs=4M iflag=fullblock conv=fsync 2> /dev/null
+  echo "reading it back"
   # Read it back from the storage and not from memory.
   echo 3 > /proc/sys/vm/drop_caches
   have=$(head -c "$bytes" "$dm" | sha256sum | cut -d' ' -f1)
@@ -111,6 +112,7 @@ install() {
     remove
     stop "the system arrived damaged. Nothing is left of it"
   fi
+  echo "checking and enlarging it"
   e2fsck -f -p "$dm" > /tmp/e2fsck 2>&1
   [ $? -le 1 ] || { cat /tmp/e2fsck; unmap_root; stop "the new root has errors"; }
   resize2fs "$dm" > /dev/null 2>&1 || { unmap_root; stop "cannot enlarge the new root"; }

@@ -30,6 +30,7 @@ let
           source = "${key}/id.pub";
           mode = "0444";
         };
+        environment.systemPackages = [ tabletPkgs.iw ];
         # The computer's end of the cable is in the same kernel.
         networking.networkmanager.unmanaged = [ "interface-name:vm*" ];
         # QEMU has no such timer.

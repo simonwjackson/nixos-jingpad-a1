@@ -22,6 +22,9 @@ pkgs.runCommand "jingpad-a1-initramfs"
     install -m755 ${static.busybox}/bin/busybox root/bin/busybox
     install -m755 ${extents}/bin/jingpad-extents root/bin/
     install -m755 ${static.e2fsprogs.bin}/bin/{e2fsck,resize2fs} root/bin/
+    # Wi-Fi's core is a part of the kernel and asks for this once, before NixOS is there.
+    # Without an answer it refuses every country until the next start.
+    install -Dm644 -t root/lib/firmware ${pkgs.wireless-regdb}/lib/firmware/regulatory.db{,.p7s}
     # Every command that the scripts use must be there.
     applets=$(tr '\0' '\n' < root/bin/busybox | grep -axE '[a-z0-9_]+')
     for applet in awk basename blockdev dd df e2fsck fallocate grep head ip killall losetup mount \

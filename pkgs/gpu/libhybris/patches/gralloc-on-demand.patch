@@ -1,0 +1,69 @@
+Subject: [PATCH] gralloc: open it with the first buffer, and fail without an
+ abort
+
+A display without a window system makes Android buffers only when somebody
+asks for one. Opening gralloc with the display adds a way to fail to every
+start, and the failure was an abort: a compositor that wants a buffer for a
+screenshot would take its session with it. Say what is wrong and return
+-ENOSYS.
+---
+ hybris/egl/platforms/null/eglplatform_null.c | 1 -
+ hybris/gralloc/gralloc.c                     | 9 ++++++---
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/hybris/egl/platforms/null/eglplatform_null.c b/hybris/egl/platforms/null/eglplatform_null.c
+index 8e8d077..fae57ba 100644
+--- a/hybris/egl/platforms/null/eglplatform_null.c
++++ b/hybris/egl/platforms/null/eglplatform_null.c
+@@ -34,7 +34,6 @@ static HYBRIS_IMPLEMENT_FUNCTION0(nullui, EGLNativeWindowType, android_createDis
+ 
+ static void nullws_init_module(struct ws_egl_interface *egl_iface)
+ {
+-        hybris_gralloc_initialize(0);
+ 	eglplatformcommon_init(egl_iface);
+ }
+ 
+diff --git a/hybris/gralloc/gralloc.c b/hybris/gralloc/gralloc.c
+index 973b247..7a122ed 100644
+--- a/hybris/gralloc/gralloc.c
++++ b/hybris/gralloc/gralloc.c
+@@ -102,7 +102,7 @@ static void gralloc1_init(void);
+ #define GRALLOC_COMPAT(code) (0) {}
+ #endif
+ 
+-#define NO_GRALLOC { fprintf(stderr, "%s:%d: called gralloc method without gralloc loaded\n", __func__, __LINE__); assert(NULL); }
++#define NO_GRALLOC { fprintf(stderr, "%s:%d: called gralloc method without gralloc loaded\n", __func__, __LINE__); }
+ 
+ void hybris_gralloc_deinitialize(void);
+ 
+@@ -155,11 +155,10 @@ void hybris_gralloc_initialize(int framebuffer)
+                 version = -2;
+                 fprintf(stderr, "failed to open gralloc module with both version 0 and 1 methods\n");
+                 hybris_gralloc_deinitialize();
+-                assert(NULL);
+             }
+         } else {
++            version = -2;
+             fprintf(stderr, "failed to find/load gralloc module\n");
+-            assert(NULL);
+         }
+     } else {
+         TRACE("hybris gralloc module has been already initialized\n");
+@@ -276,6 +275,8 @@ int hybris_gralloc_import_buffer(buffer_handle_t raw_handle, buffer_handle_t* ou
+ {
+     int ret = -ENOSYS;
+ 
++    hybris_gralloc_initialize(0);
++
+     if GRALLOC_COMPAT(
+         ret = graphic_buffer_mapper_import_buffer_no_size(raw_handle, out_handle);
+     ) else {
+@@ -310,6 +311,8 @@ int hybris_gralloc_allocate(int width, int height, int format, int usage, buffer
+ {
+     int ret = -ENOSYS;
+ 
++    hybris_gralloc_initialize(0);
++
+     if GRALLOC_COMPAT(
+         ret = graphic_buffer_allocator_allocate(width, height, format, 1 /*layerCount*/, usage,
+                                                 handle_ptr, stride_ptr, 0 /*graphicBufferId*/, "hybris-gralloc");

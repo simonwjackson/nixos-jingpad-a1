@@ -1,0 +1,111 @@
+Subject: [PATCH] egl: work on the vendor's EGL library without Android's
+ libEGL
+
+Android's libEGL waits for Android's services, so it is no use on a system
+without them. The vendor's library below it is (LIBEGL=...). It exports the
+core of EGL 1.4 and nothing else, and its eglGetProcAddress() knows the
+extensions and nothing else. So
+
+- GLVND, which asks eglGetProcAddress() for the core, dropped the vendor:
+  answer with our own functions;
+- importing a dma-buf called a null pointer: ask eglGetProcAddress() for
+  extension functions that the library does not export.
+---
+ hybris/egl/egl.c | 56 ++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 52 insertions(+), 4 deletions(-)
+
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index 8f25a53..a737034 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -533,9 +533,31 @@ EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
+ HYBRIS_IMPLEMENT_FUNCTION3(egl, EGLBoolean, eglCopyBuffers, EGLDisplay, EGLSurface, EGLNativePixmapType);
+ 
+ 
++/*
++ * Android's own libEGL exports extension functions. A vendor's library, loaded
++ * without it (LIBEGL=/vendor/lib64/egl/libEGL_*.so), exports the core only and
++ * gives the rest through eglGetProcAddress().
++ */
++static void *_vendor_function(void *handle, const char *name)
++{
++	void *ret = android_dlsym(handle, name);
++
++	if (!ret) {
++		HYBRIS_DLSYSM(egl, &_eglGetProcAddress, "eglGetProcAddress");
++		ret = (void *) (*_eglGetProcAddress)(name);
++	}
++	return ret;
++}
++
++#define VENDOR_FUNCTION(handle, fptr, name) \
++	if (!handle) \
++		_init_androidegl(); \
++	if (!fptr) \
++		*(void **) &fptr = _vendor_function(handle, name)
++
+ static EGLImageKHR _my_eglCreateImageKHR(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLint *attrib_list)
+ {
+-	HYBRIS_DLSYSM(egl, &_eglCreateImageKHR, "eglCreateImageKHR");
++	VENDOR_FUNCTION(egl_handle, _eglCreateImageKHR, "eglCreateImageKHR");
+ 	struct _EGLDisplay *display = hybris_egl_display_get_mapping(dpy);
+ 	EGLContext newctx = ctx;
+ 	EGLenum newtarget = target;
+@@ -562,21 +584,21 @@ static EGLImageKHR _my_eglCreateImageKHR(EGLDisplay dpy, EGLContext ctx, EGLenum
+ 
+ static void _my_glEGLImageTargetTexture2DOES(GLenum target, GLeglImageOES image)
+ {
+-	HYBRIS_DLSYSM(glesv2, &_glEGLImageTargetTexture2DOES, "glEGLImageTargetTexture2DOES");
++	VENDOR_FUNCTION(glesv2_handle, _glEGLImageTargetTexture2DOES, "glEGLImageTargetTexture2DOES");
+ 	struct egl_image *img = image;
+ 	(*_glEGLImageTargetTexture2DOES)(target, img ? img->egl_image : NULL);
+ }
+ 
+ static void _my_glEGLImageTargetRenderbufferStorageOES(GLenum target, GLeglImageOES image)
+ {
+-	HYBRIS_DLSYSM(glesv2, &_glEGLImageTargetRenderbufferStorageOES, "glEGLImageTargetRenderbufferStorageOES");
++	VENDOR_FUNCTION(glesv2_handle, _glEGLImageTargetRenderbufferStorageOES, "glEGLImageTargetRenderbufferStorageOES");
+ 	struct egl_image *img = image;
+ 	(*_glEGLImageTargetRenderbufferStorageOES)(target, img ? img->egl_image : NULL);
+ }
+ 
+ EGLBoolean _my_eglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR image)
+ {
+-	HYBRIS_DLSYSM(egl, &_eglDestroyImageKHR, "eglDestroyImageKHR");
++	VENDOR_FUNCTION(egl_handle, _eglDestroyImageKHR, "eglDestroyImageKHR");
+ 	struct egl_image *img = image;
+ 	EGLBoolean ret = (*_eglDestroyImageKHR)(dpy, img ? img->egl_image : NULL);
+ 	if (ret == EGL_TRUE) {
+@@ -723,6 +745,32 @@ static struct FuncNamePair _eglHybrisOverrideFunctions[] = {
+ 	OVERRIDE_SAMENAME(eglCreateContext),
+ 	OVERRIDE_SAMENAME(eglSwapBuffers),
+ 	OVERRIDE_SAMENAME(eglGetProcAddress),
++	// GLVND asks for each core function by name and leaves a vendor out that
++	// lacks one. A vendor's eglGetProcAddress() need not know the core.
++	OVERRIDE_SAMENAME(eglBindAPI),
++	OVERRIDE_SAMENAME(eglBindTexImage),
++	OVERRIDE_SAMENAME(eglChooseConfig),
++	OVERRIDE_SAMENAME(eglCopyBuffers),
++	OVERRIDE_SAMENAME(eglCreatePbufferFromClientBuffer),
++	OVERRIDE_SAMENAME(eglCreatePbufferSurface),
++	OVERRIDE_SAMENAME(eglCreatePixmapSurface),
++	OVERRIDE_SAMENAME(eglDestroyContext),
++	OVERRIDE_SAMENAME(eglGetConfigAttrib),
++	OVERRIDE_SAMENAME(eglGetConfigs),
++	OVERRIDE_SAMENAME(eglGetCurrentContext),
++	OVERRIDE_SAMENAME(eglGetCurrentDisplay),
++	OVERRIDE_SAMENAME(eglGetCurrentSurface),
++	OVERRIDE_SAMENAME(eglMakeCurrent),
++	OVERRIDE_SAMENAME(eglQueryAPI),
++	OVERRIDE_SAMENAME(eglQueryContext),
++	OVERRIDE_SAMENAME(eglQueryString),
++	OVERRIDE_SAMENAME(eglQuerySurface),
++	OVERRIDE_SAMENAME(eglReleaseTexImage),
++	OVERRIDE_SAMENAME(eglReleaseThread),
++	OVERRIDE_SAMENAME(eglSurfaceAttrib),
++	OVERRIDE_SAMENAME(eglWaitClient),
++	OVERRIDE_SAMENAME(eglWaitGL),
++	OVERRIDE_SAMENAME(eglWaitNative),
+ 	OVERRIDE_SAMENAME(eglCreateSync),
+ 	OVERRIDE_SAMENAME(eglDestroySync),
+ 	OVERRIDE_SAMENAME(eglClientWaitSync),

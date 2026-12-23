@@ -12,6 +12,8 @@
 - **Only `userdata`, `recovery` and `boot` are ever written**
   ([storage](storage.md#the-partitions)). The check `scripts` holds the list of places
   that write.
+- **`systemctl mask` does nothing on NixOS** with `--runtime`, because the units in `/etc` win
+  over the ones in `/run`. Stop the unit, or change the configuration.
 - Keep a file under 800 lines (Nix, shell) or 1,500 lines (C, Python), and say why in
   comments.
 - Drivers belong into Linux in the end. A patch that only needs cleaning up is welcome
@@ -42,6 +44,9 @@ nix fmt
 | `device-trees` | the device trees against the ones that ran ([kernel](kernel.md)) | the source of Linux |
 | `kernel-config` | the configuration against the one that ran | the source of Linux |
 | `usb-gadget` | the USB network, DHCP, the firewall and the serial login, with a virtual cable | KVM |
+| `gpu-home-screen`, `gpu-small-memory`, `gpu-vendor-kernel` | Denial's home screen through this repository's graphics path, on virtual devices ([graphics](graphics.md#what-is-proven)) | KVM. The last two compile Denial |
+| `gpu-trial` | the trial of Denial gives the screen back, whatever goes wrong | KVM, the same |
+| `gpu-vendor-egl`, `gpu-run` | the EGL layer and the program's environment. In `checks.aarch64-linux` | an aarch64 builder |
 | `finished-images` | the finished boot images against the rules of the bootloader | a kernel |
 | `kernel-needs` | the kernel has what the firewall of the example asks for | a kernel |
 | `virtual-tablet` | see below | a kernel |

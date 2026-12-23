@@ -1,0 +1,149 @@
+Subject: [PATCH 2/3] egl: displays without a window system: GBM and
+ surfaceless
+
+A compositor that draws into dma-bufs asks for an EGL display with
+EGL_PLATFORM_GBM_KHR and a GBM device, or with
+EGL_PLATFORM_SURFACELESS_MESA. Android's EGL needs neither: it has one
+display, and that one is right for both.
+
+Take a GBM device only when its backend allocates through gralloc (it calls
+itself "gralloc"), so that another vendor's devices still reach that vendor
+through GLVND. Tell GLVND about the platforms.
+
+Two repairs that this needs:
+
+- Android's EGL 1.4 has no client extensions and answers the question with
+  an error. The string began with "(null)", and the error stayed for the
+  next caller of eglGetError().
+- The null platform freed its display in eglTerminate() while the list of
+  displays kept the address for the next eglInitialize().
+---
+ hybris/egl/egl.c                             | 47 ++++++++++++++++++++
+ hybris/egl/glvnd/eglglvnd.cpp                |  4 ++
+ hybris/egl/platforms/null/eglplatform_null.c | 21 ++++-----
+ 3 files changed, 62 insertions(+), 10 deletions(-)
+
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index 0051d37..08fa2d0 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -206,6 +206,32 @@ static const char * _defaultEglPlatform()
+ 	return egl_platform;
+ }
+ 
++/*
++ * Whether a GBM device allocates through gralloc. Its buffer objects are
++ * Android buffers, and the display behind it is Android's only one. Other
++ * GBM devices belong to other EGL vendors.
++ *
++ * libgbm is not a dependency: whoever has a GBM device has loaded it.
++ */
++static int _is_gralloc_gbm_device(void *device)
++{
++	const char *(*get_backend_name)(void *);
++	void *libgbm;
++	int ret = 0;
++
++	if (!device)
++		return 0;
++	libgbm = dlopen("libgbm.so.1", RTLD_LAZY | RTLD_NOLOAD);
++	if (!libgbm)
++		return 0;
++	get_backend_name = dlsym(libgbm, "gbm_device_get_backend_name");
++	if (get_backend_name)
++		ret = strcmp(get_backend_name(device), "gralloc") == 0;
++	dlclose(libgbm);
++
++	return ret;
++}
++
+ #ifndef WANT_GLVND
+ static
+ #endif
+@@ -241,6 +267,22 @@ EGLDisplay __eglHybrisGetPlatformDisplayCommon(EGLenum platform,
+ 			break;
+ #endif
+ 
++		/*
++		 * No window system: the caller draws into framebuffer objects
++		 * and shows the buffers behind them itself.
++		 */
++		case EGL_PLATFORM_GBM_KHR:
++			if (!_is_gralloc_gbm_device(display_id)) {
++				__eglHybrisSetError(EGL_BAD_PARAMETER);
++				return EGL_NO_DISPLAY;
++			}
++			hybris_ws = "null";
++			break;
++
++		case EGL_PLATFORM_SURFACELESS_MESA:
++			hybris_ws = "null";
++			break;
++
+ 		default:
+ 			__eglHybrisSetError(EGL_BAD_PARAMETER);
+ 			return EGL_NO_DISPLAY;
+@@ -316,6 +358,11 @@ const char * eglQueryString(EGLDisplay dpy, EGLint name)
+ 	if (dpy == EGL_NO_DISPLAY && name == EGL_EXTENSIONS) {
+ 		const char *ret = _eglQueryString(dpy, name);
+ 		static char eglextensionsbuf[2048];
++		if (!ret) {
++			// An EGL without client extensions answers with an error.
++			eglGetError();
++			ret = "";
++		}
+ 		snprintf(eglextensionsbuf, 2046, "%s %s", ret,
+ 			"EGL_EXT_client_extensions EGL_EXT_platform_wayland EGL_KHR_platform_wayland"
+ 		);
+diff --git a/hybris/egl/glvnd/eglglvnd.cpp b/hybris/egl/glvnd/eglglvnd.cpp
+index 68786cc..3bc5bb5 100644
+--- a/hybris/egl/glvnd/eglglvnd.cpp
++++ b/hybris/egl/glvnd/eglglvnd.cpp
+@@ -101,6 +101,10 @@ __eglGLVNDGetVendorString(int name)
+ #ifdef WANT_WAYLAND
+             " EGL_EXT_platform_wayland EGL_KHR_platform_wayland"
+ #endif
++            " EGL_KHR_platform_gbm EGL_MESA_platform_gbm"
++            " EGL_MESA_platform_surfaceless"
++            // Here too: the filter above takes it for a platform.
++            " EGL_EXT_platform_base"
+             ;
+     }
+ 
+diff --git a/hybris/egl/platforms/null/eglplatform_null.c b/hybris/egl/platforms/null/eglplatform_null.c
+index b7d3327..8e8d077 100644
+--- a/hybris/egl/platforms/null/eglplatform_null.c
++++ b/hybris/egl/platforms/null/eglplatform_null.c
+@@ -43,7 +43,9 @@ static struct _EGLDisplay *nullws_GetDisplay(EGLNativeDisplayType display)
+ 	return malloc(sizeof(struct _EGLDisplay));
+ }
+ 
+-static void nullws_Terminate(struct _EGLDisplay *dpy)
++/* The list of displays keeps dpy after eglTerminate(), for a second
++ * eglInitialize(). It calls this when it lets go. */
++static void nullws_releaseDisplay(struct _EGLDisplay *dpy)
+ {
+ 	free(dpy);
+ }
+@@ -68,13 +70,12 @@ static void nullws_DestroyWindow(EGLNativeWindowType win)
+ }
+ 
+ struct ws_module ws_module_info = {
+-	nullws_init_module,
+-	nullws_GetDisplay,
+-	nullws_Terminate,
+-	nullws_CreateWindow,
+-	nullws_DestroyWindow,
+-	eglplatformcommon_eglGetProcAddress,
+-	eglplatformcommon_passthroughImageKHR,
+-	eglplatformcommon_eglQueryString
++	.init_module = nullws_init_module,
++	.GetDisplay = nullws_GetDisplay,
++	.CreateWindow = nullws_CreateWindow,
++	.DestroyWindow = nullws_DestroyWindow,
++	.eglGetProcAddress = eglplatformcommon_eglGetProcAddress,
++	.passthroughImageKHR = eglplatformcommon_passthroughImageKHR,
++	.eglQueryString = eglplatformcommon_eglQueryString,
++	.releaseDisplay = nullws_releaseDisplay,
+ };
+-

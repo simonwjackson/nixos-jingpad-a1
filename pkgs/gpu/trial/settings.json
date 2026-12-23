@@ -1,0 +1,9 @@
+{
+  "version": 29,
+  "power": {
+    "idleDpmsEnabled": false,
+    "idleLockEnabled": false,
+    "idleSuspendEnabled": false,
+    "powerButtonAction": "dpms"
+  }
+}

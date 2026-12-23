@@ -7,6 +7,8 @@
     usbGadget.serialLogin = true;
     panel.maxLevel = 10;
     wireless.enable = false;
+    gpu.enable = true;
+    gpu.androidFiles = "/var/lib/other";
     sensorHub.enable = true;
     sensorHub.rotateSwayOf = "nixos";
   };

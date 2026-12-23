@@ -29,9 +29,8 @@ in
     ./sensors.nix
     ./audio.nix
     ./installer.nix
-  ]
-  # Denial's and sway's way to the GPU (../docs/graphics.md).
-  ++ lib.optional (lib.pathExists ./gpu.nix) ./gpu.nix;
+    ./gpu.nix
+  ];
 
   options.hardware.jingpad-a1 = {
     enable = lib.mkEnableOption "support for the JingLing JingPad A1";

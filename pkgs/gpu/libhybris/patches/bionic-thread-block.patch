@@ -1,0 +1,40 @@
+Subject: [PATCH] common: hook three more functions that need bionic's thread
+ block
+
+Android libraries that nobody rebuilt for libhybris come with a bionic that
+finds its thread data beside the thread pointer. glibc has other things
+there. Android 10's libc++ asks for the multibyte length of the locale in a
+static constructor and ends in a null pointer.
+
+__ctype_get_mb_cur_max and __cxa_thread_atexit_impl are the same functions
+in glibc. exit() runs the destructors that the second one registered.
+---
+ hybris/common/hooks.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index 9a64095..b46a363 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -82,6 +82,9 @@ extern int my_property_list(void (*propfn)(const char *key, const char *value, v
+ 
+ #include <android-config.h>
+ 
++/* glibc has it for C++ runtimes and declares it nowhere. */
++extern int __cxa_thread_atexit_impl(void (*func)(void *), void *obj, void *dso_symbol);
++
+ // this is also used in bionic:
+ #define bool int
+ 
+@@ -3544,6 +3547,11 @@ static struct _hook hooks_p[] = {
+     HOOK_INDIRECT(android_fdsan_close_with_tag),
+     /* pthread.h */
+     HOOK_DIRECT_NO_DEBUG(pthread_setschedprio),
++    /* These read bionic's thread block, which a glibc thread does not have.
++     * libc++ calls the first one while it is loaded. */
++    HOOK_DIRECT_NO_DEBUG(__ctype_get_mb_cur_max),
++    HOOK_DIRECT_NO_DEBUG(__cxa_thread_atexit_impl),
++    HOOK_DIRECT_NO_DEBUG(exit),
+ };
+ 
+ /* For Android 8 and later when Android's init is not there. */

@@ -37,14 +37,16 @@ writeShellApplication {
     node=''${2:-/dev/dri/renderD128}
     (cd "$files" && sha256sum --check --quiet ${../../pkgs/gpu/android-files.sha256})
     echo "ok      $(wc -l < ${../../pkgs/gpu/android-files.sha256}) files with the known hashes"
-    # Only these files: whatever else a library wants is missing here.
+    # As modules/gpu.nix lays it out, with only these files: whatever else a
+    # library wants is missing here.
     tablet() {
       bwrap --ro-bind /nix /nix --dev-bind /dev /dev --proc /proc --ro-bind /sys /sys \
         --ro-bind /etc /etc --tmpfs /tmp --dir /run \
-        --dir /system --ro-bind "$files/system/lib64" /system/lib64 \
-        --ro-bind ${gpu.android-config}/build.prop /system/build.prop \
-        --dir /vendor/etc --ro-bind "$files/vendor/lib64" /vendor/lib64 \
-        --ro-bind ${gpu.android-config}/powervr.ini /vendor/etc/powervr.ini \
+        --ro-bind "$files" "$files" \
+        --dir /system --symlink "$files/system/lib64" /system/lib64 \
+        --symlink ${gpu.android-config}/build.prop /system/build.prop \
+        --dir /vendor/etc --symlink "$files/vendor/lib64" /vendor/lib64 \
+        --symlink ${gpu.android-config}/powervr.ini /vendor/etc/powervr.ini \
         --setenv GBM_BACKEND gralloc \
         ${gpu.run}/bin/jingpad-gpu-run --force "$@"
     }

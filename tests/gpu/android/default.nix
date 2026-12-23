@@ -3,7 +3,7 @@
 # have no libc, so Android's own libraries are not needed.
 {
   stdenv,
-  gbmPackages,
+  gpu,
   libdrm,
   libgbm,
   libglvnd,
@@ -23,7 +23,7 @@ stdenv.mkDerivation {
     android() {
       $CC -std=gnu17 -O2 -Wall -Wextra -Werror -fPIC -ffreestanding -fno-builtin \
         -fvisibility=hidden -nostdlib -shared -Wl,-soname,"$1" -Wl,-z,defs \
-        -isystem ${gbmPackages.android-headers}/include/android-29 -o "$1" "$2"
+        -isystem ${gpu.android-headers}/include/android-29 -o "$1" "$2"
       patchelf --remove-rpath "$1"
     }
     android libhardware.so hardware.c
@@ -36,8 +36,8 @@ stdenv.mkDerivation {
   checkPhase = ''
     runHook preCheck
     export HYBRIS_LD_LIBRARY_PATH=$PWD LIBEGL=$PWD/libEGL_vendor.so LIBGLESV2=$PWD/libEGL_vendor.so
-    export GBM_BACKENDS_PATH=${gbmPackages.gbm-gralloc}/lib/gbm GBM_BACKEND=gralloc
-    export __EGL_VENDOR_LIBRARY_FILENAMES=${gbmPackages.libhybris}/share/glvnd/egl_vendor.d/10_libhybris.json
+    export GBM_BACKENDS_PATH=${gpu.gbm-gralloc}/lib/gbm GBM_BACKEND=gralloc
+    export __EGL_VENDOR_LIBRARY_FILENAMES=${gpu.libhybris}/share/glvnd/egl_vendor.d/10_libhybris.json
     ./vendor-egl /dev/null | tee log
     grep -qx 'vendor-egl: PASS' log
     runHook postCheck

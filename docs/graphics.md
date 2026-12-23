@@ -186,8 +186,9 @@ without fences. So it cannot work on the vendor's kernel.
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
 | With 64 MiB, the picture comes back after another virtual terminal, and the pool goes 3, 2, 3 | the same with a limit on the display's memory | `vm-small-memory` |
 | Denial starts and goes on with room for two buffers, and without the system calls that the vendor's kernel does not have. A program moves on the screen and the two buffers take turns | the same, with a filter that gives `ENOSYS` | `vm-vendor-kernel` |
-| `jingpad-denial-trial` brings sway back when Denial's time is over, and when Denial ends, hangs, shows no frame, or the trial is stopped or killed | the same | `trial` |
-| `gpu-path-check` passes from the first step to the last | the same | all of them |
+| `jingpad-denial-trial` brings sway back when Denial's time is over, and when `gpu-path-check` crashes, when Denial ends, hangs or shows no frame, or when the trial is stopped or killed | the same | `trial` |
+| The same trial with arm64 programs: Denial 0.7.5 with our patch, from its first frame to the return of sway | an emulated arm64 machine, once; the first frame took 298 s there | by hand |
+| `gpu-path-check` passes from the first step to the last | the virtual machines | all of them |
 | All 31 vendor libraries load through our libhybris, with nothing else of Android there | an arm64 computer | `tests/gpu/vendor-libraries.nix` |
 | The vendor's EGL opens a display for our GBM device, and ends with error `0x3001` and no crash, because that computer has no such GPU | the same | the same |
 | The EGL layer: functions, extensions, fences, errors | arm64, with a small stand-in for the vendor's library | `tests/gpu/android` |

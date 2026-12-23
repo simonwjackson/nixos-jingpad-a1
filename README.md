@@ -63,7 +63,7 @@ that a person used it. [docs/hardware.md](docs/hardware.md) has the numbers.
 | --- | --- |
 | ✅ Ran after a start by the bootloader, once | Storage (read-only), USB network and serial port, SSH, PMIC watchdog |
 | 🧪 Passes its checks after a handover from the vendor's kernel | Display timing, Wi-Fi, Bluetooth, touchscreen and pen inputs, battery gauge, buttons, writable root |
-| 🧪 The same | GPU: sway has drawn with it on this tablet. Denial through this repository's packages has not been tried on the tablet yet ([graphics](docs/graphics.md)) |
+| 🧪 The same | GPU: sway has drawn with it on this tablet. With the vendor's kernel, Denial drew through this repository's packages for three minutes: a person saw a clean picture, touch worked, and swiping was jerky (25 frames per second). Denial has not run on this kernel yet ([graphics](docs/graphics.md)) |
 | 🧪 The same, and it cannot work without the vendor's kernel yet | Accelerometer, light and proximity sensors, turning the picture |
 | 🔬 In a test kernel of its own | Microphones and silent playback, USB host mode, microSD, test levels of sleep |
 | ❌ Not supported | A picture that somebody has seen, sound that somebody has heard, control of the charging |

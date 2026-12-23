@@ -1,6 +1,6 @@
-From f6379e6c1b246b99771b150fbb7c55faec44c771 Mon Sep 17 00:00:00 2001
+From 5287d578611a8751383995ec346eefcdbfff0acf Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] i2c: add the hardware-assisted controller of the Unisoc UD710
 
 The SC2703, which charges the battery and feeds the display, sits on a bus

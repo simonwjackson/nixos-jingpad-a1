@@ -1,6 +1,6 @@
-From c796a65fadb68587c68e73145930ffc0fceca4c7 Mon Sep 17 00:00:00 2001
+From a71040d77e743e23921d42fe844c854420090969 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] watchdog: add the SC2730 PMIC watchdog
 
 The UD710 has a watchdog in the SoC, but its warning goes to a handler that

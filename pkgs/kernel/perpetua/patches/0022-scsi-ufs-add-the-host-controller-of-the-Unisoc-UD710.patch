@@ -1,6 +1,6 @@
-From c591b7acdb6b7aef6439514431cac73e58200ec8 Mon Sep 17 00:00:00 2001
+From 2d8c77117b5c8362d199b3d423d5e13ad17848ec Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] scsi: ufs: add the host controller of the Unisoc UD710
 
 The register sequences are the vendor's. Automatic hibernation is off: the

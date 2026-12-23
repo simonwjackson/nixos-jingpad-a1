@@ -1,6 +1,6 @@
-From da47091051a18b24743c3f3070d3b8490e6739a6 Mon Sep 17 00:00:00 2001
+From 628fa0903619b4f4401f426d703e289cd614248a Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] PCI: dwc: add the PCIe2 host of the Unisoc UD710
 
 The only device behind it is the Marlin3 radio, which is soldered to the

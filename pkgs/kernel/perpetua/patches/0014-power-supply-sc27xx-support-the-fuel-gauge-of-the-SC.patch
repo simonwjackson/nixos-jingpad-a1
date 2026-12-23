@@ -1,6 +1,6 @@
-From 7e0f4be4b3e8e7d66d8fefd54df8bcca4ad5755f Mon Sep 17 00:00:00 2001
+From 9ece41fd6dc9757cfba1e9d7540e3bc886899612 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] power: supply: sc27xx: support the fuel gauge of the SC2730
 
 The gauge itself is the one of the SC2731, but the global registers that

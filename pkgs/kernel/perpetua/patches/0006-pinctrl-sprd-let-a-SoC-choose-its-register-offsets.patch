@@ -1,6 +1,6 @@
-From 1eed038dcb0127e931cf6c2111e16276beba95de Mon Sep 17 00:00:00 2001
+From 231ac7d84382c8a720864ab649d1b7dc6630c4da Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] pinctrl: sprd: let a SoC choose its register offsets
 
 The core knows the offsets of the common and the miscellaneous pins of the

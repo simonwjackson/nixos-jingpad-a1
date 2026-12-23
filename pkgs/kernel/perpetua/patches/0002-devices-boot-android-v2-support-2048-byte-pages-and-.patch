@@ -1,6 +1,6 @@
-From 4066e217a3a3a081b7559a3dd36b98e4eebb0906 Mon Sep 17 00:00:00 2001
+From bf477bf4b21c33ba6b317cf65a7afb8907089e2d Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] devices/boot: android-v2: support 2048-byte pages and a new
  DTB for a raw template
 

@@ -1,6 +1,6 @@
-From 9a947637ed200a352bd2fb22752abe91c4b64b43 Mon Sep 17 00:00:00 2001
+From b96f782bf2abd3b3376f1cea387f83a1f486ce9e Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] fpga: configure the CrossLink-NX of the JingPad A1
 
 The panel of this tablet hangs behind a Lattice FPGA that has no

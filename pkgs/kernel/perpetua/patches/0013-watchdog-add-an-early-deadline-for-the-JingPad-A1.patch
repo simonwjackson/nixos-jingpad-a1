@@ -1,6 +1,6 @@
-From 57b53877ad94209914e4e192e31b7860b923de58 Mon Sep 17 00:00:00 2001
+From 50dbd09f6276f2dab4a85c10da126950dce446d6 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] watchdog: add an early deadline for the JingPad A1
 
 A kernel that hangs before its drivers run leaves this tablet dead until

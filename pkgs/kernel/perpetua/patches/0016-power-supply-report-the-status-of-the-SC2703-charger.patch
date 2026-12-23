@@ -1,6 +1,6 @@
-From 8e6b1cb6845c6837794865b49e8356388bb3c1d7 Mon Sep 17 00:00:00 2001
+From f845f17ee797548bce9b7d54b453c23633518142 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] power: supply: report the status of the SC2703 charger
 
 Read whether an adapter is present, the state of the charger and its input

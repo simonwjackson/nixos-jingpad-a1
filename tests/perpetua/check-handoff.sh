@@ -69,15 +69,18 @@ case "$args" in "$own androidboot.mode=recovery jp.bomb=60 panel_jingpad_lattice
 # 3. Another panel, another board: this tree must not drive it.
 sed 's/lcd_rm69380_lattice_fpga_mipi_2k/lcd_of_another_tablet/' "$here/uboot-tree.dts" | dtc -q -I dts -O dtb -o "$work/panel.dtb" -
 run 2 "$builtin" "$work/panel.dtb" "$start" "$end"
-sed 's/"sprd,ud710"/"sprd,ums9230"/' "$here/uboot-tree.dts" | dtc -q -I dts -O dtb -o "$work/soc.dtb" -
+sed 's/"sprd,ud710_3h10u", "sprd,ud710"/"sprd,ums9230"/' "$here/uboot-tree.dts" | dtc -q -I dts -O dtb -o "$work/soc.dtb" -
 run 2 "$builtin" "$work/soc.dtb" "$start" "$end"
 
-# 4. kexec passes the built-in tree itself, with its own arguments. It is kept as it is.
-dtc -q -I dtb -O dtb -p 4096 -o "$work/kexec.dtb" "$builtin"
-fdtput -t s "$work/kexec.dtb" /chosen bootargs "rdinit=/init jp.bomb=240 jp.stay=10"
-run 0 "$builtin" "$work/kexec.dtb" 0x9a000000 "$(printf '0x%x' $((0x9a000000 + size)))" "$work/out.dtb"
-[ "$(fdtget -t s "$work/out.dtb" /chosen bootargs)" = "rdinit=/init jp.bomb=240 jp.stay=10" ] ||
-  fail "the arguments of a kexec are not kept"
+# 4. The built-in tree itself, from kexec or from a boot image that carries it. It is
+# kept as it is, with the arguments that it brings. U-Boot adds its own to them.
+dtc -q -I dtb -O dtb -p 131072 -o "$work/own.dtb" "$builtin"
+uboot=$(fdtget -t s "$work/short.dtb" /chosen bootargs | sed 's/.*pcie_ports=compat //')
+for words in "rdinit=/init jp.bomb=240 jp.stay=10" "rdinit=/init jp.bomb=120 $uboot"; do
+  fdtput -t s "$work/own.dtb" /chosen bootargs "$words"
+  run 0 "$builtin" "$work/own.dtb" 0x80000000 "$(printf '0x%x' $((0x80000000 + size)))" "$work/out.dtb"
+  [ "$(fdtget -t s "$work/out.dtb" /chosen bootargs)" = "$words" ] || fail "the arguments of our own tree are not kept"
+done
 
 # 5. A tree of this tablet that cannot be handed off: no ramdisk, or a kernel outside
 # the memory. The built-in tree boots alone, with the time bomb.

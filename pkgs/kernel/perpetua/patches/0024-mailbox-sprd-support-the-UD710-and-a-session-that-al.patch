@@ -1,6 +1,6 @@
-From 82c555f08a7b5e676280e4c51457c1ae8f061a4b Mon Sep 17 00:00:00 2001
+From b7333eb1f7bb7ea244815d74e5579390a26f0863 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] mailbox: sprd: support the UD710 and a session that already
  runs
 

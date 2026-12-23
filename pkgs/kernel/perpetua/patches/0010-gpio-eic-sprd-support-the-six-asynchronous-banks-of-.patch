@@ -1,6 +1,6 @@
-From 9a21f7bdae3e9c49b3f322537364a0d3bfc3b449 Mon Sep 17 00:00:00 2001
+From 0316d2b0a3f0c5dc3fedae5a97ce609d7167f5bf Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] gpio: eic-sprd: support the six asynchronous banks of the
  UD710
 

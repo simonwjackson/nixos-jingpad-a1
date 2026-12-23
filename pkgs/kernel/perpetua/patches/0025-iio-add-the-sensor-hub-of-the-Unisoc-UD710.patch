@@ -1,6 +1,6 @@
-From 75266e7a1440f64214f3f6d774905d5f742a4347 Mon Sep 17 00:00:00 2001
+From 28c405d31b19072257218779e18cf9f2610d13f7 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] iio: add the sensor hub of the Unisoc UD710
 
 The sensors hang on a Cortex-M4 that the vendor's user space starts through

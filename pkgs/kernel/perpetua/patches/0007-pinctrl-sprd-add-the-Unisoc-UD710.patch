@@ -1,6 +1,6 @@
-From 16e0d58dfc20d59913a22dd6830b7afc0d8316b2 Mon Sep 17 00:00:00 2001
+From 066ed891339f7ef40acaa6c5c48d87553a2ef4a0 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] pinctrl: sprd: add the Unisoc UD710
 
 The pin table is the one of the vendor kernel.

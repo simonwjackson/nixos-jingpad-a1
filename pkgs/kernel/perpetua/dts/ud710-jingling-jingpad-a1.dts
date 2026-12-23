@@ -3,14 +3,17 @@
  * JingLing JingPad A1: Unisoc UD710 (T7510), 8 GB, SC2730 PMIC, SC2703
  * charger and display supply, rm69380 AMOLED behind a Lattice CrossLink-NX.
  *
- * The kernel can start in two ways, and this tree serves both:
+ * The kernel can start in three ways, and this tree serves all of them:
  *
- * - U-Boot starts it from an Android boot image. The image carries the
- *   vendor's tree, because U-Boot fixes that one up and applies the vendor's
- *   `dtbo` to it. The kernel then takes this tree instead (/chosen/fdt-handoff).
- *   U-Boot leaves the panel lit with its logo; the display driver turns it
- *   off in the vendor's order and starts it again.
- * - A kernel that already runs starts it with kexec and passes this tree.
+ * - From U-Boot, with the vendor's tree in the boot image. U-Boot fixes that
+ *   tree up and applies the vendor's `dtbo` to it every day. The kernel takes
+ *   this tree instead (/chosen/fdt-handoff).
+ * - From U-Boot, with this tree in the boot image. /__symbols__ below keeps
+ *   U-Boot's overlay from destroying it.
+ * - With kexec, from a kernel that passes this tree.
+ *
+ * U-Boot leaves the panel lit with its logo. The display driver turns it off
+ * in the vendor's order and starts it again.
  */
 
 /dts-v1/;
@@ -47,7 +50,11 @@
 		stdout-path = "serial1:115200n8";
 
 		fdt-handoff {
-			stock-compatible = "sprd,ud710";
+			/*
+			 * Not "sprd,ud710", which this tree has too: when U-Boot
+			 * passes this one, it has to stay as it is.
+			 */
+			stock-compatible = "sprd,ud710_3h10u";
 			/*
 			 * The model of the vendor's tree is that of Unisoc's
 			 * reference board. U-Boot adds the name of the panel it
@@ -65,11 +72,16 @@
 			 * Why U-Boot started, and what a boot image may set in
 			 * the vendor's tree that it carries. That tree has its
 			 * own root=, init= and loglevel=, for another system.
+			 * Only the first word is kept that starts like an
+			 * entry, so each unit to mask has its own.
 			 */
 			keep-bootargs = "androidboot.mode=", "jp.bomb=",
 					"panel_jingpad_lattice.max_level=",
-					"systemd.mask=", "jp.stay=", "jp.nixos=",
-					"jp.nixos-rw=", "jp.ml-meta-hash=", "jp.tick=";
+					"jp.stay=", "jp.nixos=", "jp.nixos-rw=",
+					"jp.ml-meta-hash=", "jp.tick=",
+					"systemd.mask=systemd-pstore",
+					"systemd.mask=systemd-backlight",
+					"systemd.mask=jingpad-gpu";
 		};
 	};
 
@@ -256,6 +268,37 @@
 		mount-matrix = "-1", "0", "0",
 			       "0", "-1", "0",
 			       "0", "0", "1";
+	};
+
+	/*
+	 * U-Boot applies the overlay in the partition "dtbo" to the tree of the
+	 * boot image. The overlay finds its targets through /__symbols__, and
+	 * U-Boot destroys a tree in which one is missing. The targets that nothing
+	 * here uses are in this node. It has no compatible, so no device comes from
+	 * what the overlay adds. The property gives each target its phandle.
+	 */
+	jingpad-dtbo-sink {
+		jingpad,dtbo-targets = <&dtbo_eic_async &dtbo_i2c3 &dtbo_spi0
+					&dtbo_spi1 &dtbo_spi3 &dtbo_ddr_dfs>;
+
+		dtbo_eic_async: eic-async { };
+		dtbo_i2c3: i2c3 { };
+		dtbo_spi0: spi0 { };
+		dtbo_spi1: spi1 { };
+		dtbo_spi3: spi3 { };
+		dtbo_ddr_dfs: ddr-dfs { };
+	};
+
+	/* Exactly the labels that the vendor's overlay asks for. */
+	__symbols__ {
+		ap_gpio = &ap_gpio;
+		pmic_eic = &pmic_eic;
+		eic_async = &dtbo_eic_async;
+		i2c3 = &dtbo_i2c3;
+		spi0 = &dtbo_spi0;
+		spi1 = &dtbo_spi1;
+		spi3 = &dtbo_spi3;
+		ddr_dfs = &dtbo_ddr_dfs;
 	};
 
 	/* Bus priorities of the GPU, read through sprd,qos. */

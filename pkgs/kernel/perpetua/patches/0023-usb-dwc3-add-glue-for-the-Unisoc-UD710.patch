@@ -1,6 +1,6 @@
-From 07787498f388729e36f59b18d2012eb7c4f2b418 Mon Sep 17 00:00:00 2001
+From 5ac21b07a9da55a10b83789e68b114907b9062b8 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] usb: dwc3: add glue for the Unisoc UD710
 
 Wake the power domain that USB shares with PCIe, supply the PHY, set it up

@@ -1,6 +1,6 @@
-From 12ebb79e72c5ddad42ed33ff852c7c4ee103a478 Mon Sep 17 00:00:00 2001
+From e8be9f1e38abcdca98b0d1cdd8d03246265e99ed Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:51:46 -0700
+Date: Wed, 23 Dec 2026 11:10:18 -0700
 Subject: [PATCH] gpio: sprd: mask an interrupt that the previous kernel left
  enabled
 

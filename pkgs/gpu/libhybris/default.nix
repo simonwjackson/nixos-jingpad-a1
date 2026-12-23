@@ -29,6 +29,8 @@ stdenv.mkDerivation {
     ./patches/file-properties.patch
     ./patches/windowless-displays.patch
     ./patches/egl-1.5-functions.patch
+    ./patches/bionic-thread-block.patch
+    ./patches/bare-vendor-egl.patch
   ];
   # The camera, audio, Wi-Fi and Vulkan parts and the tests stay out.
   postPatch = ''

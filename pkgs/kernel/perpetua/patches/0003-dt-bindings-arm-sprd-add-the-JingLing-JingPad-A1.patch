@@ -1,0 +1,40 @@
+From 0bda9e4cb758ffb0f29272290bb1fd45aa0b3d6b Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 10:41:41 -0700
+Subject: [PATCH] dt-bindings: arm: sprd: add the JingLing JingPad A1
+
+A tablet from 2021 with Unisoc's UD710, sold as the Tiger T7510. The board
+is JingLing's own, close to Unisoc's 3h10u reference design.
+---
+ Documentation/devicetree/bindings/arm/sprd/sprd.yaml   | 4 ++++
+ Documentation/devicetree/bindings/vendor-prefixes.yaml | 2 ++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/arm/sprd/sprd.yaml b/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
+index 601fc32..f4f3230 100644
+--- a/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
++++ b/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
+@@ -39,6 +39,10 @@ properties:
+           - const: doogee,p3mini
+           - const: sprd,ums9230
+ 
++      - items:
++          - const: jingling,jingpad-a1
++          - const: sprd,ud710
++
+       - items:
+           - enum:
+               - sprd,ums9620-2h10
+diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+index 2077c9a..2239d0c 100644
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -909,6 +909,8 @@ patternProperties:
+     description: Jide Tech
+   "^jiiov,.*":
+     description: Shanghai JIIOV Technology Co., Ltd.
++  "^jingling,.*":
++    description: Beijing Jingling Information System Technology Co., Ltd.
+   "^joz,.*":
+     description: JOZ BV
+   "^jty,.*":

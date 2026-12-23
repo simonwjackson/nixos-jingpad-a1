@@ -1,0 +1,639 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * JingLing JingPad A1: Unisoc UD710 (T7510), 8 GB, SC2730 PMIC, SC2703
+ * charger and display supply, rm69380 AMOLED behind a Lattice CrossLink-NX.
+ *
+ * The kernel can start in two ways, and this tree serves both:
+ *
+ * - U-Boot starts it from an Android boot image. The image carries the
+ *   vendor's tree, because U-Boot fixes that one up and applies the vendor's
+ *   `dtbo` to it. The kernel then takes this tree instead (/chosen/fdt-handoff).
+ *   U-Boot leaves the panel lit with its logo; the display driver turns it
+ *   off in the vendor's order and starts it again.
+ * - A kernel that already runs starts it with kexec and passes this tree.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "ud710.dtsi"
+#include "sc2730.dtsi"
+
+/ {
+	model = "JingLing JingPad A1";
+	compatible = "jingling,jingpad-a1", "sprd,ud710";
+
+	aliases {
+		serial1 = &uart1;
+		/* The sprd i2c driver takes its bus number from the alias. */
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c4;
+	};
+
+	chosen {
+		/*
+		 * jp.bomb arms the PMIC watchdog while the kernel parses its
+		 * arguments, so a start that hangs ends in a reset into the
+		 * `boot` partition. Whatever runs next has to feed or stop it.
+		 * Many clocks and power domains are described by no node yet, so
+		 * the ones that nobody claims have to stay as they are.
+		 * The panel stays dark until max_level is raised.
+		 */
+		bootargs = "ignore_loglevel loglevel=8 console=tty0 fbcon=rotate:1 rdinit=/init panic=5 clk_ignore_unused pd_ignore_unused consoleblank=0 jp.bomb=120 panel_jingpad_lattice.max_level=0";
+		stdout-path = "serial1:115200n8";
+
+		fdt-handoff {
+			stock-compatible = "sprd,ud710";
+			/*
+			 * The model of the vendor's tree is that of Unisoc's
+			 * reference board. U-Boot adds the name of the panel it
+			 * found, and this tree must not drive another one.
+			 */
+			stock-bootargs = "lcd_name=lcd_rm69380_lattice_fpga_mipi_2k";
+			keep-initrd;
+			/*
+			 * Why U-Boot started, and what a boot image may set in
+			 * the vendor's tree that it carries. That tree has its
+			 * own root=, init= and loglevel=, for another system.
+			 */
+			keep-bootargs = "androidboot.mode=", "jp.bomb=",
+					"panel_jingpad_lattice.max_level=",
+					"systemd.mask=", "jp.stay=", "jp.nixos=",
+					"jp.nixos-rw=", "jp.ml-meta-hash=", "jp.tick=";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x1 0xfffff000>;
+	};
+
+	/*
+	 * What the vendor's kernel reserves stays untouched: secure monitor,
+	 * trusted OS, modem and DSP memory. The vendor maps these regions, this
+	 * kernel does not.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ddrbist@80000000 {
+			reg = <0x0 0x80000000 0x0 0x1000>;
+			no-map;
+		};
+
+		audio@87400000 {
+			reg = <0x0 0x87400000 0x0 0x400000>;
+			no-map;
+		};
+
+		audiodsp@89000000 {
+			reg = <0x0 0x89000000 0x0 0x600000>;
+			no-map;
+		};
+
+		sipc@89600000 {
+			reg = <0x0 0x89600000 0x0 0x3000000>;
+			no-map;
+		};
+
+		vdsp@93e00000 {
+			reg = <0x0 0x93e00000 0x0 0x200000>;
+			no-map;
+		};
+
+		sml@94000000 {
+			reg = <0x0 0x94000000 0x0 0x40000>;
+			no-map;
+		};
+
+		tos@94040000 {
+			reg = <0x0 0x94040000 0x0 0x5fc0000>;
+			no-map;
+		};
+
+		/*
+		 * The scanout buffers: the "fd" (30 MiB) and "framebuffer" (36
+		 * MiB) regions of the vendor, less two ends that a CMA region
+		 * cannot have because it must be aligned to 2 MiB. The DPU has
+		 * no working IOMMU here, and it takes buffers from this window
+		 * only (sprd_dpu.c). CONFIG_DMABUF_HEAPS_CMA makes it
+		 * /dev/dma_heap/scanout@fb200000 too.
+		 */
+		fd-head@fb1c0000 {
+			reg = <0x0 0xfb1c0000 0x0 0x40000>;
+			no-map;
+		};
+
+		scanout: scanout@fb200000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfb200000 0x0 0x4000000>;
+			reusable;
+		};
+
+		framebuffer-tail@ff200000 {
+			reg = <0x0 0xff200000 0x0 0x1c0000>;
+			no-map;
+		};
+
+		/* U-Boot's logo is in here, and the DPU still reads it. */
+		writeback@ff3c0000 {
+			reg = <0x0 0xff3c0000 0x0 0xc00000>;
+			no-map;
+		};
+
+		debug@100000000 {
+			reg = <0x1 0x00000000 0x0 0x1000>;
+			no-map;
+		};
+
+		/*
+		 * RAM keeps its contents across a reset, but the bootloader
+		 * writes over the vendor's own region at 0x9f000000.
+		 */
+		ramoops@100100000 {
+			compatible = "ramoops";
+			reg = <0x1 0x00100000 0x0 0x200000>;
+			record-size = <0x40000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x40000>;
+		};
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <8000000>;
+		charge-term-current-microamp = <120000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		factory-internal-resistance-micro-ohms = <80000>;
+		voltage-min-design-microvolt = <3490000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 =
+			<4334000 100>, <4272000 95>, <4218000 90>, <4160000 85>,
+			<4109000 80>, <4068000 75>, <3999000 70>, <3964000 65>,
+			<3923000 60>, <3876000 55>, <3847000 50>, <3824000 45>,
+			<3803000 40>, <3787000 35>, <3773000 30>, <3757000 25>,
+			<3742000 20>, <3720000 15>, <3689000 10>, <3675000 5>,
+			<3400000 0>;
+		resistance-temp-table =
+			<45 100>, <25 100>, <10 483>, <0 680>,
+			<(-10) 789>, <(-20) 816>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power Key";
+			linux,code = <KEY_POWER>;
+			gpios = <&pmic_eic 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <2>;
+			wakeup-source;
+		};
+
+		key-volumeup {
+			label = "Volume Up Key";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pmic_eic 4 GPIO_ACTIVE_HIGH>;
+			debounce-interval = <2>;
+		};
+
+		key-volumedown {
+			label = "Volume Down Key";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&ap_gpio 124 GPIO_ACTIVE_LOW>;
+			debounce-interval = <2>;
+		};
+
+		switch-lid {
+			label = "Cover closed";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			gpios = <&eic_async 21 GPIO_ACTIVE_LOW>;
+		};
+
+		switch-dock {
+			label = "Keyboard dock";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_DOCK>;
+			gpios = <&eic_async 31 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	display-subsystem {
+		compatible = "sprd,roc1-display-subsystem";
+		ports = <&dpu_port>;
+		memory-region = <&scanout>;
+	};
+
+	/*
+	 * The rings that the vendor kernel and the sensor hub share, in low
+	 * on-chip memory, not system RAM. Only a kexec from the vendor kernel
+	 * leaves a session in them.
+	 */
+	pm-sbuf@dc00 {
+		compatible = "jingpad,roc1-retained-pipe";
+		reg = <0 0xdc00 0 0x2000>;
+		sprd,smem-info = <0xdc00 0x2000bc00 0x2000>;
+		mboxes = <&pm_inbox 1>;
+		/*
+		 * The hub reports in the frame of the panel as Android wants
+		 * it, with +g on the axis that points up. iio-sensor-proxy
+		 * wants the opposite sign: half a turn around z.
+		 */
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+	};
+
+	/* Bus priorities of the GPU, read through sprd,qos. */
+	gpu_qos: gpu-qos {
+		arqos-gpu0 = [06];
+		awqos-gpu0 = [06];
+		arqos-threshold-gpu0 = [0f];
+		awqos-threshold-gpu0 = [0f];
+		arqos-gpu1 = [06];
+		awqos-gpu1 = [06];
+		arqos-threshold-gpu1 = [0f];
+		awqos-threshold-gpu1 = [0f];
+	};
+};
+
+&uart1 {
+	status = "okay";
+};
+
+/* One lane: with two, link startup fails with a lane mismatch. */
+&ufs {
+	lanes-per-direction = <1>;
+	vcc-supply = <&vddemmccore>;
+	status = "okay";
+};
+
+/*
+ * An Elan controller that speaks HID over I2C. Its supply comes with the
+ * panel's, so the first probe can fail when the panel is off; bind it again
+ * once the panel has power.
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	touchscreen@10 {
+		compatible = "elan,ekth6915";
+		reg = <0x10>;
+		interrupts-extended = <&ap_gpio 144 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&ap_gpio 145 GPIO_ACTIVE_LOW>;
+		status = "okay";
+	};
+};
+
+&ap_gpio {
+	jingpad,mask-elan-handoff;
+
+	/*
+	 * Both AW87519 speaker amplifiers stay in reset: nothing here drives
+	 * them. Physical lows, not logical values of active-low lines.
+	 */
+	pa-reset-hog {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_HIGH>, <115 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "ap01-speaker-reset";
+	};
+};
+
+/* Four banks of eight lines, because the dock switch is line 31. */
+&eic_async {
+	ngpios = <32>;
+};
+
+&pin_controller {
+	nx_active: nx-active {
+		pins = "ROC1_SD2_D3";
+		function = "func2";
+	};
+
+	nx_off: nx-off {
+		pins = "ROC1_SD2_D3";
+		function = "func4";
+	};
+};
+
+/*
+ * The watchdog of the SoC warns with an FIQ that ends in a handler which only
+ * the vendor kernel registers. The one in the PMIC is used instead.
+ */
+&watchdog {
+	status = "disabled";
+};
+
+&sc2730_pmic {
+	interrupts = <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>;
+
+	pmic_wdt: watchdog@40 {
+		compatible = "jingpad,sc2730-wdt";
+		reg = <0x40>;
+	};
+
+	regulators {
+		compatible = "sprd,sc2730-regulator";
+
+		/*
+		 * Flash supply, 3.0 V as in the vendor kernel, which turns it
+		 * off when it shuts down for a kexec.
+		 */
+		vddemmccore: ldo-vddemmccore {
+			regulator-name = "vddemmccore";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		lcd3v3: ldo-vddldo1 {
+			regulator-name = "vddldo1";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		usb33: ldo-vddusb33 {
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		/*
+		 * The GPU's own DVFS hardware sets this voltage. Without a
+		 * constraint the regulator core never writes one.
+		 */
+		vddgpu: dcdc-gpu {
+			regulator-name = "vddgpu";
+			regulator-always-on;
+		};
+
+		/* Shared with the USB PHY; 1.35 V, never changed. */
+		gen1: dcdc-gen1 {
+			regulator-always-on;
+		};
+
+		dcxo: ldo-vddldo0 {
+			regulator-name = "vddldo0";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <3750000>;
+		};
+
+		pa: ldo-vddwifipa {
+			regulator-name = "vddwifipa";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <3750000>;
+		};
+	};
+};
+
+&pmic_fgu {
+	monitored-battery = <&battery>;
+	power-supplies = <&sc2703>;
+	sprd,calib-resistance-micro-ohms = <10000>;
+};
+
+&aon {
+	/* The bus also carries the voltage requests of the CPUs. */
+	i2c@32370000 {
+		compatible = "jingling,jingpad-display-i2c";
+		reg = <0 0x32370000 0 0x1000>;
+		clocks = <&aonapb_gate CLK_AON_I2C1_EB>;
+		clock-names = "enable";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		bias: regulator@4b {
+			compatible = "sprd,sc2703-display-bias";
+			reg = <0x4b>;
+			regulator-name = "sc2703-display";
+		};
+
+		sc2703: pmic@4c {
+			compatible = "sprd,sc2703";
+			reg = <0x4c>;
+		};
+	};
+};
+
+&ap_apb {
+	spi@70900000 {
+		compatible = "sprd,sc9860-spi";
+		reg = <0 0x70900000 0 0x1000>;
+		interrupts = <GIC_SPI 6 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&apapb_gate CLK_SPI1_EB>, <&ap_clk CLK_AP_SPI1>, <&g12_pll CLK_TWPLL_192M>;
+		clock-names = "enable", "spi", "source";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nx: fpga@0 {
+			compatible = "jingling,jingpad-crosslink-nx";
+			reg = <0>;
+			spi-max-frequency = <48000000>;
+			program-gpios = <&ap_gpio 137 GPIO_ACTIVE_LOW>;
+			#reset-cells = <1>;
+		};
+	};
+};
+
+/*
+ * The domain of the GPU registers is off while no GPU clock is in use. The
+ * clocks name one clock of each parent provider, so that this one probes last.
+ */
+&gpu_clk {
+	clocks = <&aon_clk CLK_AP_GPU>, <&g12_pll CLK_TWPLL_384M>,
+		 <&aonapb_gate CLK_GPU_EB>;
+	syscons = <&aon_apb_regs 0x0000 0x800>,		/* APB_EB0, GPU_EB */
+		  <&pmu_apb_regs 0x0030 0x2000000>;	/* PD_GPU_TOP_CFG0, FORCE_SHUTDOWN */
+	syscon-names = "enable", "power";
+	status = "okay";
+};
+
+&soc {
+	dpu@20300000 {
+		compatible = "sprd,roc1-r3p0-dpu";
+		reg = <0 0x20300000 0 0x1000>;
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&apahb_gate CLK_DISPC_EB>, <&ap_clk CLK_AP_DISPC0>,
+			 <&ap_clk CLK_AP_DISPC0_DPI>, <&g12_pll CLK_TWPLL_384M>,
+			 <&g12_pll CLK_TWPLL_192M>;
+		clock-names = "enable", "core", "dpi", "core-parent", "dpi-parent";
+		sprd,ap-ahb = <&ap_ahb_regs>;
+
+		dpu_port: port {
+			dpu_out: endpoint {
+				remote-endpoint = <&dsi_in>;
+			};
+		};
+	};
+
+	dsi@20400000 {
+		compatible = "sprd,roc1-dsi";
+		reg = <0 0x20400000 0 0x1000>;
+		clocks = <&apahb_gate CLK_DSI_EB>;
+		clock-names = "enable";
+		sprd,ap-ahb = <&ap_ahb_regs>;
+		sprd,pmu = <&pmu_apb_regs>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port {
+			dsi_in: endpoint {
+				remote-endpoint = <&dpu_out>;
+			};
+		};
+
+		panel@0 {
+			compatible = "jingling,jingpad-lattice-panel";
+			reg = <0>;
+			fpga-mgr = <&nx>;
+			resets = <&nx 0>;
+			bias-supply = <&bias>;
+			lcd3v3-supply = <&lcd3v3>;
+			reset-gpios = <&ap_gpio 50 GPIO_ACTIVE_LOW>;
+			lcd1v8-gpios = <&ap_gpio 60 GPIO_ACTIVE_HIGH>;
+			fpga1v8-gpios = <&ap_gpio 72 GPIO_ACTIVE_HIGH>;
+			fpga1v2-gpios = <&ap_gpio 73 GPIO_ACTIVE_HIGH>;
+			logic-reset-gpios = <&ap_gpio 159 GPIO_ACTIVE_HIGH>;
+			mux-gpios = <&ap_gpio 139 GPIO_ACTIVE_HIGH>;
+			pinctrl-names = "fpga-active", "fpga-off";
+			pinctrl-0 = <&nx_active>;
+			pinctrl-1 = <&nx_off>;
+		};
+	};
+
+	/* PCIe2, with the Marlin3 Wi-Fi and Bluetooth chip behind it. */
+	pcie@20c00000 {
+		compatible = "sprd,roc1-pcie2";
+		device_type = "pci";
+		reg = <0 0x20c00000 0 0x18000>, <0 0x20c18000 0 0x1000>,
+		      <3 0xffffe000 0 0x1000>;
+		reg-names = "dbi", "atu", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		bus-range = <0 1>;
+		ranges = <0x03000000 0 0x10000000 3 0xf8000000 0 0x7fee000>;
+		num-lanes = <1>;
+		interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "msi";
+		sprd,pmu = <&pmu_apb_regs>;
+		sprd,phy = <&anlg_phy_g13_regs>;
+		sprd,ipa = <&ipa_ahb_regs>;
+		analog-supply = <&gen1>;
+		dcxo18-supply = <&dcxo>;
+		avdd33-supply = <&pa>;
+		clocks = <&aon_clk CLK_AON_AUX0>, <&ext_32k>,
+			 <&aonapb_gate CLK_AUX0_EB>, <&ipa_gate CLK_IPA_PCIE2_EB>;
+		clock-names = "clk_32k", "source", "enable", "core";
+		enable-gpios = <&ap_gpio 77 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&ap_gpio 126 GPIO_ACTIVE_LOW>;
+	};
+
+	/* The doorbell of the sensor hub. Transmit only: see sprd-mailbox.c. */
+	pm_inbox: mailbox@320a0000 {
+		compatible = "sprd,roc1-mailbox";
+		reg = <0 0x320a0000 0 0x8000>;
+		clocks = <&aonapb_gate CLK_MBOX_EB>;
+		clock-names = "enable";
+		#mbox-cells = <1>;
+		jingpad,retained-tx-only;
+	};
+
+	/* Device mode only, high speed. */
+	usb-wrapper@323bc000 {
+		compatible = "sprd,roc1-usb-peripheral";
+		reg = <0 0x323bc000 0 0x4000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		vdd-supply = <&usb33>;
+		sprd,aon = <&aon_apb_regs>;
+		sprd,ipa = <&ipa_ahb_regs>;
+		sprd,pmu = <&pmu_apb_regs>;
+		sprd,g3 = <&anlg_phy_g3_regs>;
+		sprd,top = <&anlg_phy_top_regs>;
+		clocks = <&aonapb_gate CLK_ANA_EB>, <&aonapb_gate CLK_OTG_UTMI_EB>,
+			 <&aonapb_gate CLK_OTG_REF_EN>, <&aonapb_gate CLK_DPHY_REF_EN>,
+			 <&ipa_gate CLK_IPA_USB_EB>, <&ipa_gate CLK_IPA_USB_SUSPEND_EB>,
+			 <&ipa_gate CLK_IPA_USB_REF_EB>, <&ipa_clk CLK_USB_REF>,
+			 <&g12_pll CLK_TWPLL_24M>;
+		clock-names = "analog", "utmi", "otg-ref", "dphy-ref", "core",
+			      "suspend", "ref", "ipa-usb-ref", "ref-source";
+
+		usb@20f00000 {
+			compatible = "snps,dwc3";
+			reg = <0x0 0x20f00000 0x0 0x100000>;
+			interrupts = <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>;
+			dr_mode = "peripheral";
+			maximum-speed = "high-speed";
+			phy_type = "utmi_wide";
+			snps,dis_u3_susphy_quirk;
+			snps,dis_u2_susphy_quirk;
+			snps,dis_enblslpm_quirk;
+		};
+	};
+
+	/*
+	 * PowerVR GM9446. Its driver, pvrsrvkm, is built outside this tree and
+	 * reads the clocks by index: 0-5 by position, 6-10 the DVFS parents
+	 * (third column of sprd,dvfs-lists). No dma-coherent, because the GPU
+	 * does not snoop. A change of frequency is a write of the DVFS index;
+	 * the hardware sets the voltage.
+	 */
+	gpu: gpu@60000000 {
+		compatible = "sprd,rogue";
+		reg = <0 0x60000000 0 0x100000>;
+		interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
+		gpu-supply = <&vddgpu>;
+		clocks = <&aonapb_gate CLK_GPU_EB>,
+			 <&gpu_clk CLK_GPU_CORE_EB>, <&gpu_clk CLK_GPU_CORE>,
+			 <&gpu_clk CLK_GPU_MEM_EB>, <&gpu_clk CLK_GPU_MEM>,
+			 <&gpu_clk CLK_GPU_SYS_EB>,
+			 <&g12_pll CLK_TWPLL_384M>, <&g12_pll CLK_TWPLL_512M>,
+			 <&g12_pll CLK_LPLL_614M4>, <&g12_pll CLK_TWPLL_768M>,
+			 <&g12_pll CLK_GPLL>;
+		syscons = <&pmu_apb_regs 0x0030 0x2000000>,	/* PD_GPU_TOP_CFG0 FORCE_SHUTDOWN */
+			  <&pmu_apb_regs 0x0028 0x2000000>,	/* PD_GPU_RGX_DUST_CFG0 FORCE_SHUTDOWN */
+			  <&pmu_apb_regs 0x0028 0x1000000>,	/* PD_GPU_RGX_DUST_CFG0 AUTO_SHUTDOWN_EN */
+			  <&gpu_apb_regs 0x0034 0x1>,		/* CLK_GPU_DVFS CGM_GPU_DVFS_EN */
+			  <&gpu_apb_regs 0x0010 0x1ffff>,	/* GPU_MEMIF0_QOS QOS_SEL0 + 4 fields */
+			  <&gpu_apb_regs 0x0028 0x1ffff>,	/* GPU_MEMIF1_QOS QOS_SEL1 + 4 fields */
+			  <&gpu_dvfs_apb_regs 0x008c 0x7>,	/* GPU_DVFS_INDEX_CFG DVFS_INDEX */
+			  <&gpu_dvfs_apb_regs 0x0020 0x171>,	/* GPU_SW_DVFS_CTRL ACK|VOLTAGE_SW|REQ_SW */
+			  <&gpu_dvfs_apb_regs 0x003c 0x1>;	/* GPU_PROACTIVE_DVFS_CFG PROACTIVE_DVFS_SEL */
+		syscon-names = "top_force_shutdown",
+			       "rgx_dust_force_shutdown",
+			       "rgx_dust_auto_shutdown",
+			       "cgm_gpu_dvfs_en",
+			       "gpu0_qos",
+			       "gpu1_qos",
+			       "dvfs_index_cfg",
+			       "sw_dvfs_ctrl",
+			       "pdvfs_cfg";
+		sprd,dvfs-lists = <
+			/* kHz   uV      idx div */
+			384000  700000    6    1
+			512000  750000    7    1
+			614400  750000    8    1
+			768000  800000    9    1
+			800000  800000    10   1
+			>;
+		sprd,dvfs-default = <0>;
+		/* The same rows for the devfreq core (kHz, uV). */
+		operating-points = <
+			384000  700000
+			512000  750000
+			614400  750000
+			768000  800000
+			800000  800000
+			>;
+		sprd,qos = <&gpu_qos>;
+	};
+};

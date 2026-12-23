@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Unisoc SC2730 PMIC.
+ *
+ * From the vendor 4.14 sc2730.dtsi. Only the regulators that a driver has to
+ * switch are described, by the board. The rest keep the state that the
+ * bootloader left: a regulator without constraints is never written.
+ */
+
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&adi_bus {
+	sc2730_pmic: pmic@0 {
+		compatible = "sprd,sc2730";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led-controller@180 {
+			compatible = "sprd,sc2730-bltc", "sprd,sc2731-bltc";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x180>;
+
+			led@0 {
+				label = "red";
+				reg = <0x0>;
+			};
+
+			led@1 {
+				label = "green";
+				reg = <0x1>;
+			};
+
+			led@2 {
+				label = "blue";
+				reg = <0x2>;
+			};
+		};
+
+		rtc@200 {
+			compatible = "sprd,sc2730-rtc", "sprd,sc2731-rtc";
+			reg = <0x200>;
+			interrupt-parent = <&sc2730_pmic>;
+			interrupts = <1 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pmic_eic: gpio@280 {
+			compatible = "sprd,sc2730-eic", "sprd,sc2731-eic";
+			reg = <0x280>;
+			interrupt-parent = <&sc2730_pmic>;
+			interrupts = <4 IRQ_TYPE_LEVEL_HIGH>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		efuse@300 {
+			compatible = "sprd,sc2730-efuse";
+			reg = <0x300>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			hwlocks = <&hwlock 12>;
+			/* Data cells */
+			adc_bcal: calib@0 {
+				reg = <0x24 0x2>;
+			};
+
+			adc_scal: calib@1 {
+				reg = <0x26 0x2>;
+			};
+
+			pddelta_calib: calib@2 {
+				reg = <0x2 0x2>;
+			};
+
+			pdrc_calib: calib@6 {
+				reg = <0x6 0x2>;
+			};
+
+			pdref_calib: calib@1e {
+				reg = <0x1e 0x2>;
+			};
+
+			fgu_calib: fgu-calib@3 {
+				reg = <0x6 0x2>;
+			};
+
+			cc_cal: calib@d {
+				reg = <0x1a 0x2>;
+			};
+
+			aud_pabst_vcal: calib@20 {
+				reg = <0x20 0x2>;
+			};
+
+			neg_cp_efuse: calib@22 {
+				reg = <0x22 0x2>;
+			};
+
+			headset_adc_fir: calib@14 {
+				reg = <0x28 0x2>;
+			};
+
+			headset_adc_sec: calib@16 {
+				reg = <0x2c 0x2>;
+			};
+		};
+
+		pmic_adc: adc@504 {
+			compatible = "sprd,sc2730-adc";
+			reg = <0x504>;
+			interrupt-parent = <&sc2730_pmic>;
+			interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
+			#io-channel-cells = <1>;
+			hwlocks = <&hwlock 4>;
+			nvmem-cells = <&adc_bcal>, <&adc_scal>;
+			nvmem-cell-names = "big_scale_calib", "small_scale_calib";
+		};
+
+		pmic_fgu: fgu@c00 {
+			compatible = "sprd,sc2730-fgu", "sprd,sc2731-fgu";
+			reg = <0xc00>;
+			bat-detect-gpio = <&pmic_eic 3 GPIO_ACTIVE_HIGH>;
+			nvmem-cell-names = "fgu_calib";
+			nvmem-cells = <&fgu_calib>;
+			io-channels = <&pmic_adc 0>, <&pmic_adc 14>;
+			io-channel-names = "bat-temp", "charge-vol";
+			interrupt-parent = <&sc2730_pmic>;
+			interrupts = <3 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		vibrator@1b90 {
+			compatible = "sprd,sc2730-vibrator";
+			reg = <0x1b90>;
+		};
+	};
+};

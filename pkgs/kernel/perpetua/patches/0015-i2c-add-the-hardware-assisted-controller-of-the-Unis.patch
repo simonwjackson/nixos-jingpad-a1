@@ -1,0 +1,302 @@
+From 1528ca77ae460a101b00deb667cc0b57861053c7 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 10:41:41 -0700
+Subject: [PATCH] i2c: add the hardware-assisted controller of the Unisoc UD710
+
+The SC2703, which charges the battery and feeds the display, sits on a bus
+that the SoC also uses by itself to change the CPU voltages. i2c-sprd cannot
+drive that controller without breaking those requests. Use the register
+window that the vendor kernel uses for the CPUs.
+
+The bus is read-only, except for the two registers that switch the display
+supply. A write to any other register of that chip fails.
+
+U-Boot drives the same controller in another mode, in which reads work and
+writes get lost. The driver tells the two apart by their register values
+and sets the vendor's up, with every register read back, only when it finds
+U-Boot's.
+---
+ drivers/i2c/busses/Kconfig            |   9 +
+ drivers/i2c/busses/Makefile           |   1 +
+ drivers/i2c/busses/i2c-roc1-hw-read.c | 240 ++++++++++++++++++++++++++
+ 3 files changed, 250 insertions(+)
+ create mode 100644 drivers/i2c/busses/i2c-roc1-hw-read.c
+
+diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
+index d7b8950..fbb0c82 100644
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -1158,6 +1158,15 @@ config I2C_SIMTEC
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called i2c-simtec.
+ 
++config I2C_ROC1_HW
++	tristate "Unisoc UD710 hardware-assisted I2C"
++	depends on OF && HAS_IOMEM
++	depends on ARCH_SPRD || COMPILE_TEST
++	help
++	  The I2C controller of the UD710 that also sends the voltage requests
++	  of the CPUs without software. This driver only does SMBus byte
++	  transfers through its register window for the CPUs.
++
+ config I2C_SPRD
+ 	tristate "Spreadtrum I2C interface"
+ 	depends on I2C=y && (ARCH_SPRD || COMPILE_TEST)
+diff --git a/drivers/i2c/busses/Makefile b/drivers/i2c/busses/Makefile
+index 3755c54..d3aa1f4 100644
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -111,6 +111,7 @@ obj-$(CONFIG_I2C_SH7760)	+= i2c-sh7760.o
+ obj-$(CONFIG_I2C_SH_MOBILE)	+= i2c-sh_mobile.o
+ obj-$(CONFIG_I2C_SIMTEC)	+= i2c-simtec.o
+ obj-$(CONFIG_I2C_SPRD)		+= i2c-sprd.o
++obj-$(CONFIG_I2C_ROC1_HW)	+= i2c-roc1-hw-read.o
+ obj-$(CONFIG_I2C_ST)		+= i2c-st.o
+ obj-$(CONFIG_I2C_STM32F4)	+= i2c-stm32f4.o
+ obj-$(CONFIG_I2C_STM32F7)	+= i2c-stm32f7-drv.o
+diff --git a/drivers/i2c/busses/i2c-roc1-hw-read.c b/drivers/i2c/busses/i2c-roc1-hw-read.c
+new file mode 100644
+index 0000000..e943acd
+--- /dev/null
++++ b/drivers/i2c/busses/i2c-roc1-hw-read.c
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The hardware I2C controller of the UD710 ("roc1") that also carries the
++ * CPU voltage requests. SMBus byte reads; with the display compatible also the
++ * two writes that the SC2703 display supply needs.
++ * Transfer format from the vendor drivers/i2c/busses/i2c-sprd-hw.c.
++ *
++ * After a kexec the vendor driver has set the controller up. After a cold
++ * start U-Boot (i2c bus 6 = 0x32370000) has driven it as a plain FIFO
++ * master instead: I2C_CTL = (CTL & 0xfff00fbb) | 0x82002 | EN,
++ * with the read direction (CTL bit 3) set by each read, and it never writes
++ * HW_CTL, HW_CHNL_PRIL or the ARM channel registers. In that state reads
++ * through ARM_RD_CMD work, but a write to SC2703 register 0x08 did not switch
++ * the bias off. So the display compatible reads the controller at
++ * probe: the vendor configuration is left alone; U-Boot's FIFO levels in
++ * CTL bits 12-19 (0x82000) get the vendor's sprd_i2c_hw_enable() and
++ * sprd_i2c_hw_chnl_priority() writes, in the vendor order, read back;
++ * anything else is logged and left as found. The vendor match ignores CTL
++ * bit 0 (I2C_START): it read back set after the vendor kernel, all else the
++ * vendor value; the vendor driver writes CTL = 0x106 and never START
++ * (what sets it is not known). The vendor values are for its
++ * 26 MHz default source (the live DT has no clocks for this node) at its
++ * clock-frequency of 400 kHz. Never reset the shared FIFO otherwise, and the
++ * charger-only compatible never writes the controller.
++ */
++#include <linux/clk.h>
++#include <linux/i2c.h>
++#include <linux/delay.h>
++#include <linux/of.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++
++#define I2C_CTL		0x000
++#define I2C_DVD_OPT	BIT(8)
++#define I2C_EN		BIT(2)
++#define I2C_INT_EN	BIT(1)
++#define I2C_START	BIT(0)
++#define I2C_STATUS	0x014
++#define I2C_RX_ACK	BIT(1) /* set on NACK */
++#define ADDR_DVD0	0x020
++#define ADDR_DVD1	0x024
++#define ADDR_STA0_DVD	0x028
++#define ADDR_RST	0x02c
++#define I2C_RST		BIT(0)
++#define HW_CTL		0x030
++#define HW_CHNL_PRIL	0x034
++#define HW_CHNL_PRIH	0x038
++#define CHNL_EN0	0x060
++#define CHNL_EN1	0x064
++#define ARM_CMD_WR	0x134
++#define ARM_DAT_WR	0x138
++#define ARM_RD_CMD	0x13c
++#define ARM_RD_DATA	0x140
++#define ARM_DEBUG0	0x144
++#define ARM_DEBUG1	0x148
++#define CHNL_PENDING	BIT(6)
++#define READ_BUSY	BIT(31)
++
++/*
++ * Vendor sprd_i2c_hw_enable() at 26 MHz and 400 kHz: prescale 15, SCL
++ * high 12 and low 18 (DVD0), start hold 15 (STA0_DVD); HW_CTL_VALUE and
++ * PRIL_HIGH_APB.
++ */
++#define VENDOR_CTL	(I2C_DVD_OPT | I2C_EN | I2C_INT_EN)
++#define VENDOR_DVD0	((12 << 16) | 18)
++#define VENDOR_DVD1	0
++#define VENDOR_STA0	15
++#define VENDOR_HW_CTL	0x30
++#define VENDOR_PRIL	0x64
++/* U-Boot's FIFO levels in CTL. */
++#define UBOOT_FIFO_MASK	GENMASK(19, 12)
++#define UBOOT_FIFO	0x82000
++
++/* Without the display compatible the bus stays read-only. */
++static bool display_writes(struct i2c_adapter *adap)
++{
++	return of_device_is_compatible(adap->dev.of_node, "jingling,jingpad-display-i2c");
++}
++
++static s32 roc1_xfer(struct i2c_adapter *adap, u16 addr, unsigned short flags,
++		     char rw, u8 cmd, int size, union i2c_smbus_data *data)
++{
++	void __iomem *base = i2c_get_adapdata(adap);
++	u32 value;
++	int ret;
++
++	if (size != I2C_SMBUS_BYTE_DATA || flags)
++		return -EOPNOTSUPP;
++	if (rw == I2C_SMBUS_WRITE && (!display_writes(adap) || addr != 0x4b ||
++				     (cmd != 0x08 && cmd != 0x0a)))
++		return -EOPNOTSUPP;
++	if (!(readl(base + I2C_CTL) & I2C_EN))
++		return -EHOSTDOWN;
++	if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++		return -ENXIO;
++
++	if (rw == I2C_SMBUS_WRITE) {
++		/* Vendor ARM_CMD_WR, ARM_DAT_WR, 400 kHz settle and ARM_DEBUG1. */
++		writel((addr << 10) | (cmd << 2), base + ARM_CMD_WR);
++		writel(data->byte, base + ARM_DAT_WR);
++		usleep_range(1000, 1050);
++		dev_info(&adap->dev, "write %02x:%02x=%02x ctl=%08x status=%08x debug1=%08x\n",
++			 addr, cmd, data->byte, readl(base + I2C_CTL),
++			 readl(base + I2C_STATUS), readl(base + ARM_DEBUG1));
++		if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++			return -ENXIO;
++		if (readl(base + ARM_DEBUG1) & CHNL_PENDING)
++			return -EBUSY;
++		return 0;
++	}
++	writel((addr << 10) | (cmd << 2), base + ARM_RD_CMD);
++	ret = readl_poll_timeout(base + ARM_RD_DATA, value,
++				 !(value & READ_BUSY), 20, 1000);
++	if (ret)
++		return ret;
++	if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++		return -ENXIO;
++	data->byte = value;
++	return 0;
++}
++
++static u32 roc1_funcs(struct i2c_adapter *adap)
++{
++	return display_writes(adap) ? I2C_FUNC_SMBUS_BYTE_DATA : I2C_FUNC_SMBUS_READ_BYTE_DATA;
++}
++
++static const struct i2c_algorithm roc1_algo = {
++	.smbus_xfer = roc1_xfer,
++	.functionality = roc1_funcs,
++};
++
++static void roc1_log(struct device *dev, void __iomem *base, const char *when)
++{
++	dev_info(dev, "%s: ctl=%08x status=%08x dvd0=%08x dvd1=%08x sta0=%08x hw_ctl=%08x pril=%08x prih=%08x chnl_en0=%08x chnl_en1=%08x debug0=%08x debug1=%08x\n",
++		 when, readl(base + I2C_CTL), readl(base + I2C_STATUS),
++		 readl(base + ADDR_DVD0), readl(base + ADDR_DVD1),
++		 readl(base + ADDR_STA0_DVD), readl(base + HW_CTL),
++		 readl(base + HW_CHNL_PRIL), readl(base + HW_CHNL_PRIH),
++		 readl(base + CHNL_EN0), readl(base + CHNL_EN1),
++		 readl(base + ARM_DEBUG0), readl(base + ARM_DEBUG1));
++}
++
++static bool roc1_vendor_state(void __iomem *base)
++{
++	return (readl(base + I2C_CTL) & ~I2C_START) == VENDOR_CTL &&
++	       readl(base + ADDR_DVD0) == VENDOR_DVD0 &&
++	       readl(base + ADDR_DVD1) == VENDOR_DVD1 &&
++	       readl(base + ADDR_STA0_DVD) == VENDOR_STA0 &&
++	       readl(base + HW_CTL) == VENDOR_HW_CTL &&
++	       readl(base + HW_CHNL_PRIL) == VENDOR_PRIL;
++}
++
++/*
++ * The vendor probe's writes, in its order: sprd_i2c_hw_clear_ack(), CTL =
++ * DVD_OPT, sprd_i2c_hw_set_clk(), CTL |= EN | INT_EN, HW_CTL, then
++ * sprd_i2c_hw_chnl_priority(). Each register is then read back.
++ */
++static int roc1_vendor_setup(struct device *dev, void __iomem *base)
++{
++	u32 status = readl(base + I2C_STATUS);
++
++	if (status & I2C_RX_ACK) {
++		writel(I2C_RST, base + ADDR_RST);
++		writel(status & ~I2C_RX_ACK, base + I2C_STATUS);
++	}
++	writel(I2C_DVD_OPT, base + I2C_CTL);
++	writel(VENDOR_DVD0, base + ADDR_DVD0);
++	writel(VENDOR_DVD1, base + ADDR_DVD1);
++	writel(VENDOR_STA0, base + ADDR_STA0_DVD);
++	writel(readl(base + I2C_CTL) | I2C_EN | I2C_INT_EN, base + I2C_CTL);
++	writel(VENDOR_HW_CTL, base + HW_CTL);
++	writel(VENDOR_PRIL, base + HW_CHNL_PRIL);
++	roc1_log(dev, base, "controller after the vendor setup");
++	if (!roc1_vendor_state(base) || (readl(base + I2C_STATUS) & I2C_RX_ACK)) {
++		dev_err(dev, "controller: vendor setup not read back\n");
++		return -EIO;
++	}
++	dev_info(dev, "controller: vendor setup read back (was U-Boot's FIFO master)\n");
++	return 0;
++}
++
++static int roc1_display_controller(struct device *dev, void __iomem *base)
++{
++	roc1_log(dev, base, "controller at probe");
++	if (roc1_vendor_state(base)) {
++		dev_info(dev, "controller: vendor configuration (I2C_START=%d, not compared), left as found\n",
++			 !!(readl(base + I2C_CTL) & I2C_START));
++		return 0;
++	}
++	if ((readl(base + I2C_CTL) & UBOOT_FIFO_MASK) == UBOOT_FIFO)
++		return roc1_vendor_setup(dev, base);
++	dev_err(dev, "controller: neither the vendor nor U-Boot configuration, left as found\n");
++	return 0;
++}
++
++static int roc1_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct i2c_adapter *adap;
++	void __iomem *base;
++	struct clk *clk;
++
++	adap = devm_kzalloc(dev, sizeof(*adap), GFP_KERNEL);
++	if (!adap)
++		return -ENOMEM;
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++	clk = devm_clk_get_enabled(dev, "enable");
++	if (IS_ERR(clk))
++		return dev_err_probe(dev, PTR_ERR(clk), "AON I2C gate\n");
++	if (of_device_is_compatible(dev->of_node, "jingling,jingpad-display-i2c")) {
++		int ret = roc1_display_controller(dev, base);
++
++		if (ret)
++			return ret;
++	}
++
++	adap->owner = THIS_MODULE;
++	adap->algo = &roc1_algo;
++	adap->dev.parent = dev;
++	adap->dev.of_node = dev->of_node;
++	strscpy(adap->name, "ROC1 HW I2C (read only)", sizeof(adap->name));
++	i2c_set_adapdata(adap, base);
++	return devm_i2c_add_adapter(dev, adap);
++}
++
++static const struct of_device_id roc1_match[] = {
++	{ .compatible = "sprd,roc1-hw-i2c" },
++	{ .compatible = "jingling,jingpad-display-i2c" }, {}
++};
++MODULE_DEVICE_TABLE(of, roc1_match);
++
++static struct platform_driver roc1_driver = {
++	.probe = roc1_probe,
++	.driver = { .name = "roc1-hw-i2c-read", .of_match_table = roc1_match },
++};
++module_platform_driver(roc1_driver);
++MODULE_LICENSE("GPL");

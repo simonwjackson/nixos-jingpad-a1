@@ -1,0 +1,376 @@
+From 4ffbd0a0139193aaa1119fce31e6d57d94329bae Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 10:41:41 -0700
+Subject: [PATCH] regulator: add the display supply of the SC2703
+
+One bit switches all rails that an AMOLED panel needs, in an order that the
+chip keeps itself. Read every write back, wait for power-good, and turn the
+group off again when a fault shows up.
+
+The under-voltage flag of the negative rail is set all the time on the
+JingPad A1, also with the vendor kernel and a lit panel. Report it as a
+warning and every other flag as an error.
+---
+ drivers/regulator/Kconfig          |   8 +
+ drivers/regulator/Makefile         |   1 +
+ drivers/regulator/sc2703-display.c | 320 +++++++++++++++++++++++++++++
+ 3 files changed, 329 insertions(+)
+ create mode 100644 drivers/regulator/sc2703-display.c
+
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index ca399e2..ee548ab 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1510,6 +1510,14 @@ config REGULATOR_S5M8767
+ 	 via I2C bus. S5M8767A have 9 Bucks and 28 LDOs output and
+ 	 supports DVS mode with 8bits of output voltage control.
+ 
++config REGULATOR_SC2703_DISPLAY
++	tristate "Unisoc SC2703 display supply"
++	depends on I2C && OF
++	select REGMAP_I2C
++	help
++	  This driver switches the display rails of the SC2703 as one group
++	  and reports their faults.
++
+ config REGULATOR_SC2730
+ 	tristate "Spreadtrum SC2730 power regulator driver"
+ 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index c067922..1e010da 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -173,6 +173,7 @@ obj-$(CONFIG_REGULATOR_S2DOS05) += s2dos05-regulator.o
+ obj-$(CONFIG_REGULATOR_S2MPA01) += s2mpa01.o
+ obj-$(CONFIG_REGULATOR_S2MPS11) += s2mps11.o
+ obj-$(CONFIG_REGULATOR_S5M8767) += s5m8767.o
++obj-$(CONFIG_REGULATOR_SC2703_DISPLAY) += sc2703-display.o
+ obj-$(CONFIG_REGULATOR_SC2730) += sc2730-regulator.o
+ obj-$(CONFIG_REGULATOR_SC2731) += sc2731-regulator.o
+ obj-$(CONFIG_REGULATOR_SGM3804) += sgm3804-regulator.o
+diff --git a/drivers/regulator/sc2703-display.c b/drivers/regulator/sc2703-display.c
+new file mode 100644
+index 0000000..570b5b1
+--- /dev/null
++++ b/drivers/regulator/sc2703-display.c
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The SC2703 display sequencer switches the bias rails as one group.
++ *
++ * Register names and bits are from the vendor kernel's
++ * include/linux/mfd/sc2703/sc2703-disp.h. The vendor enable
++ * (drivers/regulator/sc2703-lcd-regulator.c) is regulator_enable_regmap()
++ * on 0x08 bit 0 only: no wait, no power-good, no fault read, no event
++ * clear. Its panel prepare (sprd_panel.c) enables this supply first, before
++ * PROGRAMN and the FPGA/LCD GPIO rails. U-Boot does the same: it
++ * writes 0x08 = 1, reads 0x09 once to print it, and then powers the panel.
++ *
++ * 0x41 DISPLAY_STATUS_A is the live comparator state; the latched copy is
++ * 0x40 DISPLAY_EVENT_A (write-1-to-clear: the vendor sc2703_bl.c IRQ
++ * handler writes the read value back). A live read is meaningful only once
++ * the sequencer reports power-good (0x09 bit 4); read earlier, the rails
++ * are still ramping. So gate on power-good first, then require 0x41 clean
++ * of every flag except CP_UVP.
++ *
++ * CP_UVP (charge pump, the negative rail) alone is this chip's steady state
++ * on the JingPad. With the panel lit and scanning out, the vendor kernel
++ * reads 0x09=0x11 0x40=0x20 0x41=0x20. This driver read the same three bytes
++ * at power-good and at every step up to 91 ms after the panel reset. The
++ * vendor never reads 0x40 or 0x41. So CP_UVP, live in 0x41 or latched in
++ * 0x40, is reported as UNDER_VOLTAGE_WARN, and the panel driver accepts it
++ * alone. Every other flag in 0x41 or 0x40 is an error at once.
++ * 0x40 is logged, not cleared: this bus allows writes to 0x08 and 0x0a only.
++ *
++ * U-Boot enables the group with the same single write as the vendor, and
++ * never writes 0x0a or 0x40-0x48.
++ * The vendor disable is regulator_disable_regmap(): 0x08 bit 0 = 0. On the
++ * first cold start that write did not switch the group off (0x09 stayed
++ * 0x11), while it did after every kexec. Each write is therefore read back:
++ * a write that does not read back is -EIO, not a 100 ms poll timeout. The
++ * full state (0x08-0x0a, 0x40-0x48) is logged at every check (the panel's
++ * adopt reads one), at probe and on every failure.
++ */
++#include <linux/i2c.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
++
++#define DISPLAY_ACTIVE		0x08	/* bit 0 DISPLAY_EN */
++#define DISPLAY_STATUS		0x09
++#define DISPLAY_IS_ACTIVE	BIT(0)
++#define DISPLAY_IS_PG		BIT(4)
++#define SEQ_MODE_CONTROL1	0x0a	/* bit 2: 0 = display power by I2C */
++#define DISPLAY_EVENT_A		0x40
++#define DISPLAY_STATUS_A	0x41
++#define BOOST_OVP		BIT(0)
++#define BOOST_OCP		BIT(1)
++#define BOOST_UVP		BIT(2)
++#define DLDO_SC			BIT(3)
++#define CP_OVP			BIT(4)
++#define CP_UVP			BIT(5)
++#define DISPLAY_FAULTS		GENMASK(5, 0)
++#define DISPLAY_CONFIG1		0x43	/* .. 0x48 CONFIG6: sequence order, delays, map */
++#define PG_TIMEOUT_US		100000
++#define MAX_STEPS		8
++
++struct sc2703_bias {
++	ktime_t enabled_at;	/* time of the 0x08 bit 0 write */
++};
++
++struct sc2703_sample {
++	s64 us;
++	unsigned int status, status_a;
++};
++
++/*
++ * 0x08 DISPLAY_ACTIVE, 0x09 DISPLAY_STATUS, 0x0a SEQ_MODE_CONTROL1, 0x40
++ * EVENT_A, 0x41 STATUS_A, 0x42 IRQ_MASK_A, 0x43-0x48 CONFIG1-6, read in
++ * that order and logged raw in one line.
++ */
++static int sc2703_log_state(struct regulator_dev *rdev, const char *when)
++{
++	struct regmap *map = rdev_get_regmap(rdev);
++	unsigned int sys[3] = {}, disp[9] = {};
++	int i, ret = 0;
++
++	for (i = 0; !ret && i < ARRAY_SIZE(sys); i++)
++		ret = regmap_read(map, DISPLAY_ACTIVE + i, &sys[i]);
++	for (i = 0; !ret && i < ARRAY_SIZE(disp); i++)
++		ret = regmap_read(map, DISPLAY_EVENT_A + i, &disp[i]);
++	if (ret) {
++		dev_err(&rdev->dev, "%s: state read %d\n", when, ret);
++		return ret;
++	}
++	dev_info(&rdev->dev, "%s: 08=%02x 09=%02x 0a=%02x 40-48=%02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++		 when, sys[0], sys[1], sys[2], disp[0], disp[1], disp[2], disp[3],
++		 disp[4], disp[5], disp[6], disp[7], disp[8]);
++	return 0;
++}
++
++/*
++ * The vendor write (regmap_update_bits), then a read of the same register:
++ * the bits written must read back. A write the chip did not take is -EIO.
++ */
++static int sc2703_write_read_back(struct regmap *map, unsigned int reg,
++				  unsigned int mask, unsigned int val)
++{
++	unsigned int got;
++	int ret = regmap_update_bits(map, reg, mask, val);
++
++	if (!ret)
++		ret = regmap_read(map, reg, &got);
++	if (!ret && (got & mask) != val)
++		ret = -EIO;
++	return ret;
++}
++
++/*
++ * Poll 0x09 and 0x41 together until active and power-good. Each change of
++ * either byte is kept with its time since the enable write.
++ */
++static int sc2703_wait_pg(struct regulator_dev *rdev, unsigned int *status_a)
++{
++	struct sc2703_bias *bias = rdev_get_drvdata(rdev);
++	struct regmap *map = rdev_get_regmap(rdev);
++	struct sc2703_sample step[MAX_STEPS];
++	unsigned int status = 0, st_a = 0;
++	int i, n = 0, ret;
++	s64 us;
++
++	for (;;) {
++		us = ktime_us_delta(ktime_get(), bias->enabled_at);
++		ret = regmap_read(map, DISPLAY_STATUS, &status);
++		if (!ret)
++			ret = regmap_read(map, DISPLAY_STATUS_A, &st_a);
++		if (ret)
++			break;
++		if (n < MAX_STEPS && (!n || step[n - 1].status != status ||
++				      step[n - 1].status_a != st_a))
++			step[n++] = (struct sc2703_sample){ us, status, st_a };
++		if ((status & (DISPLAY_IS_ACTIVE | DISPLAY_IS_PG)) ==
++		    (DISPLAY_IS_ACTIVE | DISPLAY_IS_PG))
++			break;
++		if (us > PG_TIMEOUT_US) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++		usleep_range(500, 600);
++	}
++	for (i = 0; i < n; i++)
++		dev_info(&rdev->dev, "enable t+%lld us: status=%02x status_a=%02x\n",
++			 step[i].us, step[i].status, step[i].status_a);
++	*status_a = st_a;
++	return ret;
++}
++
++static int sc2703_select_i2c(struct regmap *map)
++{
++	return sc2703_write_read_back(map, SEQ_MODE_CONTROL1, BIT(2), 0);
++}
++
++static int sc2703_disable(struct regulator_dev *rdev)
++{
++	struct regmap *map = rdev_get_regmap(rdev);
++	unsigned int status = 0;
++	const char *step;
++	int ret;
++
++	step = "select I2C control (0x0a bit 2)";
++	ret = sc2703_select_i2c(map);
++	if (ret)
++		goto out;
++	step = "switch group (0x08 bit 0)";
++	ret = sc2703_write_read_back(map, DISPLAY_ACTIVE, BIT(0), 0);
++	if (ret)
++		goto out;
++	step = "poll inactive (0x09 bit 0)";
++	ret = regmap_read_poll_timeout(map, DISPLAY_STATUS, status,
++				       !(status & DISPLAY_IS_ACTIVE), 1000, 100000);
++out:
++	if (!ret)
++		return 0;
++	dev_err(&rdev->dev, "disable %s: %d (last status %02x)\n", step, ret, status);
++	sc2703_log_state(rdev, "disable failed");
++	return ret;
++}
++
++static int sc2703_enable(struct regulator_dev *rdev)
++{
++	struct sc2703_bias *bias = rdev_get_drvdata(rdev);
++	struct regmap *map = rdev_get_regmap(rdev);
++	unsigned int status_a = 0, boost, cp, ldo;
++	const char *step;
++	int ret;
++
++	step = "select I2C control (0x0a bit 2)";
++	ret = sc2703_select_i2c(map);
++	if (ret)
++		goto out;
++	sc2703_log_state(rdev, "before enable");
++	step = "switch group (0x08 bit 0)";
++	bias->enabled_at = ktime_get();
++	ret = sc2703_write_read_back(map, DISPLAY_ACTIVE, BIT(0), BIT(0));
++	if (ret)
++		goto out;
++	step = "active and power-good (0x09 bits 0, 4)";
++	ret = sc2703_wait_pg(rdev, &status_a);
++	if (ret)
++		goto out;
++	step = "live fault after power-good (0x41)";
++	ret = regmap_read(map, DISPLAY_STATUS_A, &status_a);
++	if (!ret && (status_a & DISPLAY_FAULTS & ~CP_UVP))
++		ret = -EIO;
++	sc2703_log_state(rdev, "after power-good");
++	if (ret)
++		goto out;
++	step = "selectors (0x50/0x60/0x73)";
++	ret = regmap_read(map, 0x50, &boost);
++	if (!ret)
++		ret = regmap_read(map, 0x60, &cp);
++	if (!ret)
++		ret = regmap_read(map, 0x73, &ldo);
++	if (!ret)
++		dev_info(&rdev->dev, "display active, voltage selectors boost=%02x cp=%02x ldo=%02x (power-good, %s)\n",
++			 boost, cp, ldo, status_a & CP_UVP ?
++			 "cp_uvp only, the vendor steady state" :
++			 "status_a clean");
++out:
++	if (!ret)
++		return 0;
++	dev_err(&rdev->dev, "enable %s: %d (status_a %02x)\n", step, ret, status_a);
++	sc2703_log_state(rdev, "enable failed");
++	if (sc2703_disable(rdev))
++		dev_err(&rdev->dev, "bias shutdown unconfirmed\n");
++	return ret;
++}
++
++/*
++ * Live and latched state for the consumer. Lost active or power-good is a
++ * failure. Each flag counts if it is set in 0x41 (live) or 0x40 (latched).
++ * CP_UVP is UNDER_VOLTAGE_WARN (see the top comment); each other flag maps
++ * to an error. Every read is logged raw with its time since the enable
++ * write.
++ */
++static int sc2703_get_error_flags(struct regulator_dev *rdev, unsigned int *flags)
++{
++	struct sc2703_bias *bias = rdev_get_drvdata(rdev);
++	struct regmap *map = rdev_get_regmap(rdev);
++	unsigned int status, status_a, event_a, seen;
++	int ret;
++
++	ret = regmap_read(map, DISPLAY_STATUS, &status);
++	if (!ret)
++		ret = regmap_read(map, DISPLAY_STATUS_A, &status_a);
++	if (!ret)
++		ret = regmap_read(map, DISPLAY_EVENT_A, &event_a);
++	if (!ret)
++		ret = sc2703_log_state(rdev, "check state");
++	if (ret)
++		return ret;
++	seen = (status_a | event_a) & DISPLAY_FAULTS;
++	*flags = 0;
++	if ((status & (DISPLAY_IS_ACTIVE | DISPLAY_IS_PG)) !=
++	    (DISPLAY_IS_ACTIVE | DISPLAY_IS_PG))
++		*flags |= REGULATOR_ERROR_FAIL;
++	if (seen & (BOOST_OVP | CP_OVP))
++		*flags |= REGULATOR_ERROR_OVER_VOLTAGE_WARN | REGULATOR_ERROR_FAIL;
++	if (seen & (BOOST_OCP | DLDO_SC))
++		*flags |= REGULATOR_ERROR_OVER_CURRENT;
++	if (seen & BOOST_UVP)
++		*flags |= REGULATOR_ERROR_UNDER_VOLTAGE;
++	if (seen & CP_UVP)
++		*flags |= REGULATOR_ERROR_UNDER_VOLTAGE_WARN;
++	dev_info(&rdev->dev, "check t+%lld us: status=%02x status_a=%02x event_a=%02x\n",
++		 ktime_us_delta(ktime_get(), bias->enabled_at), status, status_a, event_a);
++	return 0;
++}
++
++static const struct regulator_ops sc2703_ops = {
++	.enable = sc2703_enable,
++	.disable = sc2703_disable,
++	.is_enabled = regulator_is_enabled_regmap,
++	.get_error_flags = sc2703_get_error_flags,
++};
++
++static const struct regulator_desc sc2703_desc = {
++	.name = "sc2703-display", .type = REGULATOR_VOLTAGE, .owner = THIS_MODULE,
++	.ops = &sc2703_ops, .enable_reg = DISPLAY_STATUS, .enable_mask = DISPLAY_IS_ACTIVE,
++};
++
++static const struct regmap_config sc2703_map = {
++	.reg_bits = 8, .val_bits = 8, .max_register = 0x73,
++};
++
++static int sc2703_probe(struct i2c_client *client)
++{
++	struct regulator_config cfg = { .dev = &client->dev, .of_node = client->dev.of_node };
++	struct regulator_dev *rdev;
++
++	cfg.driver_data = devm_kzalloc(cfg.dev, sizeof(struct sc2703_bias), GFP_KERNEL);
++	if (!cfg.driver_data)
++		return -ENOMEM;
++	cfg.regmap = devm_regmap_init_i2c(client, &sc2703_map);
++	if (IS_ERR(cfg.regmap))
++		return PTR_ERR(cfg.regmap);
++	cfg.init_data = of_get_regulator_init_data(cfg.dev, cfg.of_node, &sc2703_desc);
++	rdev = devm_regulator_register(cfg.dev, &sc2703_desc, &cfg);
++	if (IS_ERR(rdev))
++		return PTR_ERR(rdev);
++	return sc2703_log_state(rdev, "probe (inherited)");
++}
++
++static const struct of_device_id sc2703_match[] = {
++	{ .compatible = "sprd,sc2703-display-bias" }, {}
++};
++MODULE_DEVICE_TABLE(of, sc2703_match);
++static struct i2c_driver sc2703_driver = {
++	.driver = { .name = "sc2703-display", .of_match_table = sc2703_match },
++	.probe = sc2703_probe,
++};
++module_i2c_driver(sc2703_driver);
++MODULE_LICENSE("GPL");

@@ -1,0 +1,213 @@
+From fb49ab3ae63b17ad7de9e9784dbeee256310de4c Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 10:41:41 -0700
+Subject: [PATCH] watchdog: add an early deadline for the JingPad A1
+
+A kernel that hangs before its drivers run leaves this tablet dead until
+somebody holds the power button for 15 seconds. "jp.bomb=<seconds>" starts
+the PMIC watchdog from early_param(), so such a start ends in a reset into
+the `boot` partition, whatever the kernel does. sc2730_wdt.c takes the
+running watchdog over for user space.
+
+This writes to the ADI controller at a fixed address, because there is no
+device and no mapping yet. It is off unless the argument is given.
+---
+ drivers/watchdog/Kconfig        |   9 ++
+ drivers/watchdog/Makefile       |   1 +
+ drivers/watchdog/jingpad-bomb.c | 155 ++++++++++++++++++++++++++++++++
+ 3 files changed, 165 insertions(+)
+ create mode 100644 drivers/watchdog/jingpad-bomb.c
+
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+index e86e79d..9d76ff8 100644
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -1142,6 +1142,15 @@ config SC2730_WATCHDOG
+ 	  opens the device, so turn WATCHDOG_HANDLE_BOOT_ENABLED off when the
+ 	  early part of the boot has to end by itself.
+ 
++config JINGPAD_BOMB
++	bool "Deadline for the early boot of the JingPad A1"
++	depends on ARM64 && ARCH_SPRD
++	help
++	  "jp.bomb=<seconds>" on the kernel command line starts the watchdog
++	  of the SC2730 PMIC while the kernel parses its arguments, before any
++	  driver runs. It writes to fixed addresses, so say Y only in a kernel
++	  for this one tablet.
++
+ config PM8916_WATCHDOG
+ 	tristate "Qualcomm PM8916 pmic watchdog"
+ 	depends on OF && MFD_SPMI_PMIC
+diff --git a/drivers/watchdog/Makefile b/drivers/watchdog/Makefile
+index c36088c..716a646 100644
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -97,6 +97,7 @@ obj-$(CONFIG_UNIPHIER_WATCHDOG) += uniphier_wdt.o
+ obj-$(CONFIG_RTD119X_WATCHDOG) += rtd119x_wdt.o
+ obj-$(CONFIG_SPRD_WATCHDOG) += sprd_wdt.o
+ obj-$(CONFIG_SC2730_WATCHDOG) += sc2730_wdt.o
++obj-$(CONFIG_JINGPAD_BOMB) += jingpad-bomb.o
+ obj-$(CONFIG_PM8916_WATCHDOG) += pm8916_wdt.o
+ obj-$(CONFIG_ARM_SMC_WATCHDOG) += arm_smc_wdt.o
+ obj-$(CONFIG_GXP_WATCHDOG) += gxp-wdt.o
+diff --git a/drivers/watchdog/jingpad-bomb.c b/drivers/watchdog/jingpad-bomb.c
+new file mode 100644
+index 0000000..432a6aa
+--- /dev/null
++++ b/drivers/watchdog/jingpad-bomb.c
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * JingPad A1: a deadline for the early part of a boot.
++ *
++ * "jp.bomb=<seconds>" on the kernel command line starts the watchdog inside
++ * the SC2730 PMIC while the kernel parses its early parameters, long before
++ * any driver runs. Nothing in the kernel feeds that watchdog. So a kernel
++ * that hangs anywhere after early parameter parsing is reset by the PMIC
++ * after <seconds>, and the bootloader then starts the system in the `boot`
++ * partition. sc2730_wdt.c takes the running watchdog over for user space.
++ *
++ * The PMIC is reached through the Unisoc ADI controller at 0x32100000, which
++ * the bootloader leaves configured and clocked. The register sequence is the
++ * one in the vendor 4.14 restart handler (drivers/spi/spi-sprd-adi.c).
++ *
++ * The reset status register is set to "normal" first. The bootloader reads
++ * it to pick the boot mode: a stale "recovery" would start the same kernel
++ * again, and "watchdog" sends the bootloader down its crash-dump path, which
++ * reads a structure in RAM (0x85500000) that only the vendor kernel keeps
++ * valid.
++ */
++#include <linux/bits.h>
++#include <linux/errno.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/kstrtox.h>
++#include <linux/printk.h>
++#include <linux/sizes.h>
++#include <asm/early_ioremap.h>
++#include <asm/processor.h>
++
++#define ADI_PBASE		0x32100000
++#define ADI_MAP_SIZE		0x22000
++#define ADI_SLAVE_OFFSET	0x20000
++#define REG_ADI_RD_CMD		0x28
++#define REG_ADI_RD_DATA		0x2c
++#define REG_ADI_ARM_FIFO_STS	0x30
++#define BIT_RD_CMD_BUSY		BIT(31)
++#define BIT_FIFO_FULL		BIT(11)
++#define BIT_FIFO_EMPTY		BIT(10)
++
++#define SC2730_WDT_BASE		0x40
++#define SC2730_MODULE_EN	0x1808
++#define SC2730_CLK_EN		0x1810
++#define SC2730_RST_STATUS	0x1bac
++#define BIT_WDG_EN		BIT(2)
++#define HWRST_STATUS_MASK	0xf0
++#define HWRST_STATUS_NORMAL	0x40
++
++#define REG_WDG_LOAD_LOW	0x0
++#define REG_WDG_LOAD_HIGH	0x4
++#define REG_WDG_CTRL		0x8
++#define REG_WDG_LOCK		0x20
++#define BIT_WDG_RUN		BIT(1)
++#define BIT_WDG_NEW		BIT(2)
++#define BIT_WDG_RST		BIT(3)
++#define WDG_UNLOCK_KEY		0xe551
++#define WDG_TICKS_PER_SECOND	32768
++
++#define SPIN_LIMIT		2000000
++
++static void __iomem *adi __initdata;
++
++static int __init bomb_read(u32 reg, u32 *val)
++{
++	int i;
++
++	writel_relaxed(ADI_PBASE + ADI_SLAVE_OFFSET + reg, adi + REG_ADI_RD_CMD);
++	for (i = 0; i < SPIN_LIMIT; i++) {
++		u32 v = readl_relaxed(adi + REG_ADI_RD_DATA);
++
++		if (!(v & BIT_RD_CMD_BUSY)) {
++			*val = v & 0xffff;
++			return 0;
++		}
++		cpu_relax();
++	}
++	return -ETIMEDOUT;
++}
++
++static int __init bomb_write(u32 reg, u32 val)
++{
++	int i;
++
++	for (i = 0; i < SPIN_LIMIT; i++) {
++		if (!(readl_relaxed(adi + REG_ADI_ARM_FIFO_STS) & BIT_FIFO_FULL))
++			break;
++		cpu_relax();
++	}
++	if (i == SPIN_LIMIT)
++		return -EBUSY;
++	writel_relaxed(val, adi + ADI_SLAVE_OFFSET + reg);
++	/* Wait until the controller has sent the word to the PMIC. */
++	for (i = 0; i < SPIN_LIMIT; i++) {
++		if (readl_relaxed(adi + REG_ADI_ARM_FIFO_STS) & BIT_FIFO_EMPTY)
++			break;
++		cpu_relax();
++	}
++	return 0;
++}
++
++static int __init bomb_set_bits(u32 reg, u32 bits)
++{
++	u32 v;
++	int ret = bomb_read(reg, &v);
++
++	if (ret)
++		return ret;
++	return bomb_write(reg, v | bits);
++}
++
++static int __init jingpad_bomb(char *arg)
++{
++	unsigned int seconds;
++	u32 ticks, ctrl = 0;
++	int ret;
++
++	if (!arg || kstrtouint(arg, 0, &seconds) || seconds < 10 || seconds > 600) {
++		pr_err("jingpad-bomb: jp.bomb needs 10..600 seconds, not armed\n");
++		return 0;
++	}
++	adi = early_ioremap(ADI_PBASE, ADI_MAP_SIZE);
++	if (!adi) {
++		pr_err("jingpad-bomb: cannot map the ADI controller, not armed\n");
++		return 0;
++	}
++	ticks = seconds * WDG_TICKS_PER_SECOND;
++
++	ret = bomb_read(SC2730_RST_STATUS, &ctrl);
++	ret = ret ?: bomb_write(SC2730_RST_STATUS,
++				(ctrl & ~HWRST_STATUS_MASK) | HWRST_STATUS_NORMAL);
++	ctrl = 0;
++	ret = ret ?: bomb_set_bits(SC2730_MODULE_EN, BIT_WDG_EN);
++	ret = ret ?: bomb_set_bits(SC2730_CLK_EN, BIT_WDG_EN);
++	ret = ret ?: bomb_write(SC2730_WDT_BASE + REG_WDG_LOCK, WDG_UNLOCK_KEY);
++	ret = ret ?: bomb_set_bits(SC2730_WDT_BASE + REG_WDG_CTRL, BIT_WDG_NEW);
++	ret = ret ?: bomb_write(SC2730_WDT_BASE + REG_WDG_LOAD_HIGH, ticks >> 16);
++	ret = ret ?: bomb_write(SC2730_WDT_BASE + REG_WDG_LOAD_LOW, ticks & 0xffff);
++	ret = ret ?: bomb_set_bits(SC2730_WDT_BASE + REG_WDG_CTRL,
++				   BIT_WDG_RUN | BIT_WDG_RST);
++	ret = ret ?: bomb_write(SC2730_WDT_BASE + REG_WDG_LOCK,
++				(u16)~WDG_UNLOCK_KEY);
++	if (!ret)
++		bomb_read(SC2730_WDT_BASE + REG_WDG_CTRL, &ctrl);
++
++	early_iounmap(adi, ADI_MAP_SIZE);
++	if (ret || !(ctrl & BIT_WDG_RUN))
++		pr_err("jingpad-bomb: NOT ARMED (error %d, ctrl 0x%x)\n", ret, ctrl);
++	else
++		pr_info("jingpad-bomb: PMIC watchdog resets the tablet in %u s (ctrl 0x%x)\n",
++			seconds, ctrl);
++	return 0;
++}
++early_param("jp.bomb", jingpad_bomb);

@@ -1,0 +1,43 @@
+From c51b9e74601e39132529f06b4cc776f497c076f8 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 10:41:41 -0700
+Subject: [PATCH] gpio: sprd: add get_direction()
+
+The driver sets the direction of a line but gives gpiolib no way to read it
+back. gpiochip_get_direction() then warns with a backtrace and fails, so a
+driver cannot check that a line which must stay low is an output.
+
+Read SPRD_GPIO_DIR: a set bit is an output. gpiolib now also takes the
+direction of every line from the hardware when it registers the chip, and
+refuses an interrupt on a line that firmware left as an output.
+---
+ drivers/gpio/gpio-sprd.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpio/gpio-sprd.c b/drivers/gpio/gpio-sprd.c
+index 042a83f..04d3d7a 100644
+--- a/drivers/gpio/gpio-sprd.c
++++ b/drivers/gpio/gpio-sprd.c
+@@ -102,6 +102,14 @@ static int sprd_gpio_direction_output(struct gpio_chip *chip,
+ 	return 0;
+ }
+ 
++static int sprd_gpio_get_direction(struct gpio_chip *chip, unsigned int offset)
++{
++	if (sprd_gpio_read(chip, offset, SPRD_GPIO_DIR))
++		return GPIO_LINE_DIRECTION_OUT;
++
++	return GPIO_LINE_DIRECTION_IN;
++}
++
+ static int sprd_gpio_get(struct gpio_chip *chip, unsigned int offset)
+ {
+ 	return sprd_gpio_read(chip, offset, SPRD_GPIO_DATA);
+@@ -247,6 +255,7 @@ static int sprd_gpio_probe(struct platform_device *pdev)
+ 	sprd_gpio->chip.set = sprd_gpio_set;
+ 	sprd_gpio->chip.direction_input = sprd_gpio_direction_input;
+ 	sprd_gpio->chip.direction_output = sprd_gpio_direction_output;
++	sprd_gpio->chip.get_direction = sprd_gpio_get_direction;
+ 
+ 	irq = &sprd_gpio->chip.irq;
+ 	gpio_irq_chip_set_chip(irq, &sprd_gpio_irqchip);

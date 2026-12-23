@@ -31,6 +31,7 @@ stdenv.mkDerivation {
     ./patches/egl-1.5-functions.patch
     ./patches/bionic-thread-block.patch
     ./patches/bare-vendor-egl.patch
+    ./patches/gralloc-on-demand.patch
   ];
   # The camera, audio, Wi-Fi and Vulkan parts and the tests stay out.
   postPatch = ''

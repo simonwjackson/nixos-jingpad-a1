@@ -24,7 +24,6 @@
 #include "gbm_backend_abi.h"
 
 /* libhybris' gralloc.h needs the Android window headers. */
-void hybris_gralloc_initialize(int framebuffer);
 int hybris_gralloc_allocate(int width, int height, int format, int usage,
 			    buffer_handle_t *handle, uint32_t *stride);
 int hybris_gralloc_release(buffer_handle_t handle, int was_allocated);
@@ -280,10 +279,6 @@ static struct gbm_device *device_create(int fd, uint32_t version)
 
 	if (!gbm)
 		return NULL;
-	/* Ends the process with a message when the vendor's gralloc or the GPU
-	 * is not there: libhybris asserts.
-	 */
-	hybris_gralloc_initialize(0);
 	gbm->v0 = (struct gbm_device_v0){
 		.backend_version = version,
 		.fd = fd,

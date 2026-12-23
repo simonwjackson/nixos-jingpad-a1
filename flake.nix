@@ -68,12 +68,13 @@
       // tools;
 
       # The programs of the graphics path run on the tablet (docs/graphics.md).
-      packages.aarch64-linux = lib.optionalAttrs (lib.pathExists ./pkgs/gpu/default.nix) (
+      packages.aarch64-linux = lib.filterAttrs (_: lib.isDerivation) (
         import ./pkgs/gpu { pkgs = tabletPkgs; }
       );
 
-      # Three kinds (docs/contributing.md). .github/workflows/check.yml builds the first.
-      checks.x86_64-linux = tests.light // tests.virtual // tests.finished;
+      # docs/contributing.md. .github/workflows/check.yml builds the light ones.
+      checks.x86_64-linux = tests.light // tests.virtual // tests.graphics // tests.finished;
+      checks.aarch64-linux = tests.tablet;
       light-checks = lib.attrNames tests.light;
 
       formatter.x86_64-linux = pkgs.nixfmt;

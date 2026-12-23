@@ -48,7 +48,9 @@ let
         done
         dts=arch/arm64/boot/dts/sprd
         cp ${./dts}/* $dts/
-        ${lib.optionalString (extra != null) "cat ${extra}/board.dts >> $dts/ud710-jingpad-a1.dts"}
+        ${lib.optionalString (
+          extra != null
+        ) "chmod u+w $dts/ud710-jingpad-a1.dts; cat ${extra}/board.dts >> $dts/ud710-jingpad-a1.dts"}
         echo 'dtb-$(CONFIG_ARCH_SPRD) += ud710-jingpad-a1.dtb ud710-jingpad-a1-minimal.dtb' >> $dts/Makefile
         patchShebangs scripts
       '';

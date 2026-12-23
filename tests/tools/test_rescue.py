@@ -52,6 +52,17 @@ try:
     pieces = [data[i : i + 65536] for i in range(0, len(data), 65536)]
     got = rescue.run("sha256sum", pieces).split()[0].decode()
     check(got == digest, "5 MB go in behind the command and arrive whole")
+    start = time.monotonic()
+    counted = b"".join(rescue.stream(f"head -c {len(data)} | sha256sum", pieces, counts=True))
+    check(counted.split()[0].decode() == digest, "the same for a command that counts its input")
+    check(time.monotonic() - start < 8, "and both ends see the end of it")
+    seen = []
+    try:
+        for piece in rescue.stream("echo first words; kill -9 $PPID; kill -9 $$"):
+            seen.append(piece)
+    except Stop:
+        pass
+    check(b"first words" in b"".join(seen), "a connection that breaks does not take the text with it")
     # More than the buffers of both ends hold, and a command that reads none of it.
     stops("a command that stops before its input ends", "full disk", lambda: rescue.run("echo full disk; exit 1", pieces * 20))
     stops("or in the middle", "full disk", lambda: rescue.run("head -c 9999999 >/dev/null; echo full disk; exit 1", pieces * 20))

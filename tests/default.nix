@@ -1,5 +1,6 @@
 # All tests (../docs/contributing.md). `light` needs neither a kernel nor a virtual
-# machine, `virtual` needs KVM, and `finished` needs a finished kernel.
+# machine, `virtual` needs KVM, `finished` needs a finished kernel, and `graphics` compiles
+# a compositor. `tablet` runs on aarch64.
 {
   pkgs,
   tabletPkgs,
@@ -35,6 +36,7 @@ let
   overlay = pkgs.runCommand "overlay.dtb" { nativeBuildInputs = [ pkgs.dtc ]; } ''
     dtc -q -@ -I dts -O dtb -o $out ${./boot-image/overlay.dts}
   '';
+  gpuTests = import ./gpu { inherit pkgs; };
   python =
     name: inputs: script:
     pkgs.runCommand "check-${name}" { nativeBuildInputs = [ pkgs.python3 ] ++ inputs; } script;
@@ -186,6 +188,18 @@ in
     usb-gadget = import ./usb-gadget.nix { inherit pkgs; };
   };
 
+  graphics = {
+    gpu-home-screen = gpuTests.vm;
+    gpu-small-memory = gpuTests.vm-small-memory;
+    gpu-vendor-kernel = gpuTests.vm-vendor-kernel;
+    gpu-trial = gpuTests.trial;
+  };
+
+  tablet = {
+    gpu-vendor-egl = (import ./gpu { pkgs = tabletPkgs; }).vendor-egl;
+    gpu-run = (import ./gpu { pkgs = tabletPkgs; }).run;
+  };
+
   finished = {
     # The finished images against everything that U-Boot does.
     finished-images =
@@ -200,6 +214,12 @@ in
           check ${systems.example.config.system.build.jingpad-a1.bootImage} recovery
           check ${systems.optionsOther.config.system.build.jingpad-a1.bootImage} boot
         '';
+    # Each variant with the module that belongs to it.
+    kernel-variants = pkgs.linkFarmFromDrvs "check-kernel-variants" [
+      (parts.mainline { variant = "audio"; }).modules.jingpad-audio
+      (parts.mainline { variant = "ports"; }).kernel
+      (parts.mainline { variant = "sleep"; }).modules.jingpad-wcn-sleep
+    ];
     kernel-needs = import ./kernel-needs.nix {
       inherit pkgs;
       system = systems.example.config;

@@ -1,6 +1,7 @@
 # Drivers for the other end of the USB cable, as modules for the finished kernel: a USB
 # controller that is wired to a USB host in the same kernel (dummy_hcd), the network card
-# that a computer sees, and a bridge to the network of QEMU.
+# that a computer sees, and a bridge to the network of QEMU. The order is the one in which
+# they load.
 { pkgs, kernel }:
 let
   names = [
@@ -9,7 +10,6 @@ let
     "drivers/net/usb/usbnet"
     "drivers/net/usb/cdc_ether"
     "drivers/net/usb/rndis_host"
-    # In the order of their needs, for insmod.
     "net/llc/llc"
     "net/802/stp"
     "net/bridge/bridge"

@@ -1,0 +1,145 @@
+Subject: [PATCH 3/3] egl: EGL 1.5 sync and image functions on the KHR ones
+
+smithay makes its fences with eglCreateSync(). Android's EGL is 1.4 and has
+eglCreateSyncKHR() with EGLint attributes. GLVND exports the core name and
+asks the vendor for it; without an answer the call fails and a compositor
+has no fence for its frames.
+---
+ hybris/egl/egl.c | 117 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 117 insertions(+)
+
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index 08fa2d0..8f25a53 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -586,6 +586,116 @@ EGLBoolean _my_eglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR image)
+ 	return ret;
+ }
+ 
++/*
++ * EGL 1.5 made fences and images part of the core. Android's EGL has them as
++ * extensions of 1.4, with EGLint attributes in place of EGLAttrib. GLVND asks
++ * each vendor for the core names and has no way round when they are missing.
++ */
++static __eglMustCastToProperFunctionPointerType _egl_extension_function(const char *name)
++{
++	HYBRIS_DLSYSM(egl, &_eglGetProcAddress, "eglGetProcAddress");
++
++	__eglMustCastToProperFunctionPointerType ret = (*_eglGetProcAddress)(name);
++	if (!ret)
++		__eglHybrisSetError(EGL_BAD_ACCESS);
++
++	return ret;
++}
++
++#define EGL_EXTENSION_FUNCTION(type, fptr, name) \
++	static type fptr = NULL; \
++	if (!fptr) \
++		fptr = (type) _egl_extension_function(name)
++
++/* The caller frees the list. EGL_FALSE after an error; no list for no list. */
++static EGLBoolean _attribs_to_ints(const EGLAttrib *attribs, EGLint **ints)
++{
++	size_t n = 0, i;
++
++	*ints = NULL;
++	if (!attribs)
++		return EGL_TRUE;
++	while (attribs[n] != EGL_NONE)
++		n += 2;
++	*ints = malloc((n + 1) * sizeof(**ints));
++	if (!*ints) {
++		__eglHybrisSetError(EGL_BAD_ALLOC);
++		return EGL_FALSE;
++	}
++	for (i = 0; i < n; i++) {
++		(*ints)[i] = (EGLint) attribs[i];
++		// Also right for unsigned 32-bit values, such as half a modifier.
++		if ((*ints)[i] != attribs[i] && (uint32_t) (*ints)[i] != (uint64_t) attribs[i]) {
++			free(*ints);
++			*ints = NULL;
++			__eglHybrisSetError(EGL_BAD_ATTRIBUTE);
++			return EGL_FALSE;
++		}
++	}
++	(*ints)[n] = EGL_NONE;
++
++	return EGL_TRUE;
++}
++
++EGLSync eglCreateSync(EGLDisplay dpy, EGLenum type, const EGLAttrib *attrib_list)
++{
++	EGL_EXTENSION_FUNCTION(PFNEGLCREATESYNCKHRPROC, create, "eglCreateSyncKHR");
++	EGLSync ret = EGL_NO_SYNC;
++	EGLint *ints;
++
++	if (create && _attribs_to_ints(attrib_list, &ints)) {
++		ret = create(dpy, type, ints);
++		free(ints);
++	}
++	return ret;
++}
++
++EGLBoolean eglDestroySync(EGLDisplay dpy, EGLSync sync)
++{
++	EGL_EXTENSION_FUNCTION(PFNEGLDESTROYSYNCKHRPROC, destroy, "eglDestroySyncKHR");
++	return destroy ? destroy(dpy, sync) : EGL_FALSE;
++}
++
++EGLint eglClientWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags, EGLTime timeout)
++{
++	EGL_EXTENSION_FUNCTION(PFNEGLCLIENTWAITSYNCKHRPROC, wait, "eglClientWaitSyncKHR");
++	return wait ? wait(dpy, sync, flags, timeout) : EGL_FALSE;
++}
++
++EGLBoolean eglWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags)
++{
++	EGL_EXTENSION_FUNCTION(PFNEGLWAITSYNCKHRPROC, wait, "eglWaitSyncKHR");
++	return wait ? wait(dpy, sync, flags) : EGL_FALSE;
++}
++
++EGLBoolean eglGetSyncAttrib(EGLDisplay dpy, EGLSync sync, EGLint attribute, EGLAttrib *value)
++{
++	EGL_EXTENSION_FUNCTION(PFNEGLGETSYNCATTRIBKHRPROC, get, "eglGetSyncAttribKHR");
++	EGLint v = 0;
++
++	if (!get || !get(dpy, sync, attribute, value ? &v : NULL))
++		return EGL_FALSE;
++	*value = v;
++	return EGL_TRUE;
++}
++
++EGLImage eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLAttrib *attrib_list)
++{
++	EGLImage ret = EGL_NO_IMAGE;
++	EGLint *ints;
++
++	if (_attribs_to_ints(attrib_list, &ints)) {
++		ret = _my_eglCreateImageKHR(dpy, ctx, target, buffer, ints);
++		free(ints);
++	}
++	return ret;
++}
++
++EGLBoolean eglDestroyImage(EGLDisplay dpy, EGLImage image)
++{
++	return _my_eglDestroyImageKHR(dpy, image);
++}
++
+ struct FuncNamePair {
+ 	const char * name;
+ 	__eglMustCastToProperFunctionPointerType func;
+@@ -613,6 +723,13 @@ static struct FuncNamePair _eglHybrisOverrideFunctions[] = {
+ 	OVERRIDE_SAMENAME(eglCreateContext),
+ 	OVERRIDE_SAMENAME(eglSwapBuffers),
+ 	OVERRIDE_SAMENAME(eglGetProcAddress),
++	OVERRIDE_SAMENAME(eglCreateSync),
++	OVERRIDE_SAMENAME(eglDestroySync),
++	OVERRIDE_SAMENAME(eglClientWaitSync),
++	OVERRIDE_SAMENAME(eglWaitSync),
++	OVERRIDE_SAMENAME(eglGetSyncAttrib),
++	OVERRIDE_SAMENAME(eglCreateImage),
++	OVERRIDE_SAMENAME(eglDestroyImage),
+ 	/*
+ 	 * EGL_EXT_platform_base, in case Android EGL or glvnd advertise its
+ 	 * support.

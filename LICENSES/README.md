@@ -10,6 +10,8 @@ files:
 | `pkgs/modules/jingpad-wcn` | GPL-2.0-only | a new driver, written after the vendor's GPL drivers |
 | `pkgs/modules/jingpad-audio` | GPL-2.0-only | the same |
 | `pkgs/modules/pvrsrvkm/patches` | GPL-2.0-only, like the files that they change (these are "Dual MIT/GPLv2") | changes to Imagination's driver for the PowerVR GPU |
+| `pkgs/gpu/libhybris/patches` | as the file that each one changes: Apache-2.0 (`Apache-2.0.txt`), BSD or MIT | changes to [libhybris](https://github.com/libhybris/libhybris) |
+| `pkgs/gpu/denial/two-scanout-buffers.patch` | GPL-3.0-or-later (`GPL-3.0-or-later.txt`) | a change to the compositor of [Denial](https://github.com/denialwm/denial) |
 | `tests/kernel/reference` | GPL-2.0-only | device trees and a configuration that ran on the tablet |
 | `tests/boot-image/overlay.dts` | MIT | written here. It is not the overlay of the stock ROM |
 

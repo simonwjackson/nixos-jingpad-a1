@@ -27,8 +27,8 @@ def anchors(path):
     return {anchor(line.lstrip("#")) for line in text.splitlines() if line.startswith("#")}
 
 
-# Two other branches bring these. The links to them count when the files are there.
-LATER = {"docs/graphics.md", "docs/perpetua.md"}
+# Another branch brings this. The links to it count when the file is there.
+LATER = {"docs/perpetua.md"}
 for page in ROOT.rglob("*.md"):
     text = re.sub(r"```.*?```", "", page.read_text(), flags=re.S)
     for link in re.findall(r"\]\(([^)\s]+)\)", text):

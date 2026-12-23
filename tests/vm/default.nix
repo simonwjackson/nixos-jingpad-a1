@@ -13,7 +13,10 @@
     inherit (mainline) kernel;
   },
   # Units that may fail, because QEMU does not have their hardware.
-  mayFail ? [ "jingpad-wireless.service" ],
+  mayFail ? [
+    "jingpad-touch.service"
+    "jingpad-wireless.service"
+  ],
 }:
 let
   inherit (pkgs) lib;
@@ -30,6 +33,7 @@ let
           source = "${key}/id.pub";
           mode = "0444";
         };
+        environment.systemPackages = [ tabletPkgs.iw ];
         # The computer's end of the cable is in the same kernel.
         networking.networkmanager.unmanaged = [ "interface-name:vm*" ];
         # QEMU has no such timer.

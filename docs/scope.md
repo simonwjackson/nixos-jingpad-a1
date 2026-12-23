@@ -22,8 +22,7 @@ you can reach over the USB cable. It does not choose a desktop, users or a netwo
 
 ## Options
 
-All are under `hardware.jingpad-a1`. The options of `gpu.nix` are in
-[graphics](graphics.md).
+All are under `hardware.jingpad-a1`.
 
 | Option | Default | What |
 | --- | --- | --- |
@@ -37,6 +36,8 @@ All are under `hardware.jingpad-a1`. The options of `gpu.nix` are in
 | `usbGadget.serialLogin` | `false` | a login prompt with a password on the serial port |
 | `panel.maxLevel` | `0` | the highest brightness, 0 to 40. 0 is dark ([recovery](recovery.md#the-screen)) |
 | `wireless.enable` | `true` | Wi-Fi and Bluetooth |
+| `gpu.enable` | `false` | the PowerVR GPU for a compositor, with the vendor's libraries ([graphics](graphics.md)) |
+| `gpu.androidFiles` | `"/var/lib/jingpad/android"` | the directory on the tablet for those libraries. The first start fills it from the partition `super` |
 | `sensorHub.enable` | `false` | the sensors, after a handover from the vendor's kernel |
 | `sensorHub.rotateSwayOf` | `null` | the user whose sway picture turns with the tablet |
 

@@ -1,0 +1,139 @@
+Subject: usb: dwc3: add UD710 (roc1) glue, device mode only
+
+It wakes the shared IPA domain, turns on VDDUSB33 and the clocks, programs the
+PHY and resets both, all before the dwc3 core binds. So the gadget does not
+depend on the state that a bootloader or another kernel left.
+
+Device mode at high speed only. No VBUS, no role change, no USB PD.
+---
+ drivers/usb/dwc3/Makefile    |   1 +
+ drivers/usb/dwc3/dwc3-roc1.c | 114 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 115 insertions(+)
+
+diff --git a/drivers/usb/dwc3/Makefile b/drivers/usb/dwc3/Makefile
+--- a/drivers/usb/dwc3/Makefile
++++ b/drivers/usb/dwc3/Makefile
+@@ -61,3 +61,4 @@ obj-$(CONFIG_USB_DWC3_OCTEON)		+= dwc3-octeon.o
+ obj-$(CONFIG_USB_DWC3_RTK)		+= dwc3-rtk.o
+ obj-$(CONFIG_USB_DWC3_GENERIC_PLAT)	+= dwc3-generic-plat.o
+ obj-$(CONFIG_USB_DWC3_GOOGLE)		+= dwc3-google.o
++obj-$(CONFIG_ARCH_SPRD) += dwc3-roc1.o
+diff --git a/drivers/usb/dwc3/dwc3-roc1.c b/drivers/usb/dwc3/dwc3-roc1.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/usb/dwc3/dwc3-roc1.c
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* ROC1 fixed-peripheral bring-up. Sequence from Spreadtrum's
++ * phy-sprd-usb3.c (Copyright 2018 Spreadtrum Co., Ltd.). Do the PHY
++ * and controller reset BEFORE the child dwc3 driver touches the core.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++enum bank { PMU, AON, IPA, G3, TOP };
++struct setting { enum bank bank; u16 offset; u32 mask, value; };
++static const struct setting peripheral[] = {
++	{ PMU, 0x4bc, 0xc0, 0xc0 }, /* USB2/3 PHY power on */
++	{ PMU, 0x35c, 0xc000, 0 }, /* release power down */
++	{ IPA, 0x030, BIT(16), 0 }, /* disable M7 low power */
++	{ AON, 0x190, BIT(3), BIT(3) }, /* IPA, not pogo AON MUSB */
++	{ IPA, 0x010, 0xe080, 0xc000 }, /* bvalid, vbus valid; no PME */
++	{ AON, 0x204, 0x3000000, 0x1000000 }, /* external VBUS valid */
++	{ AON, 0x208, BIT(3), BIT(3) }, /* IDDIG: peripheral */
++	{ TOP, 0x04c, 6, 6 }, { TOP, 0x048, 6, 0 }, /* no D+/D- pulls */
++	{ G3, 0x008, 0x41ffff, 0x410000 }, /* wide UTMI, valid, not host */
++	{ G3, 0x014, 0x7f80180, 0x6700180 }, /* HS amplitude, resistance, disconnect */
++};
++
++static int reset_bits(struct regmap *map, u32 offset, u32 mask, bool assert)
++{
++	u32 val, want = assert ? mask : 0;
++	int ret = regmap_update_bits(map, offset, mask, want);
++
++	if (!ret)
++		ret = regmap_read(map, offset, &val);
++	return ret ?: ((val & mask) == want ? 0 : -EIO);
++}
++
++static int roc1_probe(struct platform_device *pdev)
++{
++	static const char * const banks[] = { "sprd,pmu", "sprd,aon", "sprd,ipa", "sprd,g3", "sprd,top" };
++	struct device *dev = &pdev->dev;
++	struct regmap *map[ARRAY_SIZE(banks)];
++	struct clk_bulk_data *clks;
++	struct clk *ref, *source;
++	void __iomem *phy;
++	u32 val;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(banks); i++) {
++		map[i] = syscon_regmap_lookup_by_phandle(dev->of_node, banks[i]);
++		if (IS_ERR(map[i]))
++			return dev_err_probe(dev, PTR_ERR(map[i]), "%s\n", banks[i]);
++	}
++	phy = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(phy))
++		return PTR_ERR(phy);
++	ret = devm_regulator_get_enable(dev, "vdd");
++	if (ret)
++		return dev_err_probe(dev, ret, "VDDUSB33\n");
++	/* Wake, never reset or cycle the shared IPA domain. */
++	ret = regmap_clear_bits(map[PMU], 0x538, BIT(25));
++	if (!ret)
++		ret = regmap_set_bits(map[PMU], 0x25c, 0xff);
++	if (!ret)
++		ret = regmap_read_poll_timeout(map[PMU], 0x580, val, !(val >> 24), 50, 5000);
++	if (ret)
++		return dev_err_probe(dev, ret, "IPA not awake\n");
++	ref = devm_clk_get(dev, "ipa-usb-ref");
++	source = devm_clk_get(dev, "ref-source");
++	if (IS_ERR(ref) || IS_ERR(source))
++		return dev_err_probe(dev, IS_ERR(ref) ? PTR_ERR(ref) : PTR_ERR(source), "USB ref mux\n");
++	ret = clk_set_parent(ref, source);
++	if (ret)
++		return ret;
++	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
++	if (ret <= 0)
++		return dev_err_probe(dev, ret ?: -EINVAL, "USB clocks\n");
++	for (i = 0; i < ARRAY_SIZE(peripheral); i++) {
++		const struct setting *s = peripheral + i;
++
++		ret = regmap_update_bits(map[s->bank], s->offset, s->mask, s->value);
++		if (ret)
++			return dev_err_probe(dev, ret, "PHY setting %d\n", i);
++	}
++	/* ROC1 SSPHY CFGA: disable DFE, reduce suspend current, TX deemphasis override. */
++	writel(readl(phy + 0x9c) & ~BIT(0), phy + 0x9c);
++	writel(readl(phy + 0xb4) & ~GENMASK(17, 16), phy + 0xb4);
++	writel(readl(phy + 0x0c) | BIT(17), phy + 0x0c);
++	ret = reset_bits(map[IPA], 0, 3, true); /* USB + PAM U3 */
++	if (!ret)
++		ret = reset_bits(map[AON], 0x10, 0x300, true); /* PHY + UTMI */
++	if (ret)
++		return dev_err_probe(dev, ret, "reset not asserted\n");
++	usleep_range(20000, 30000);
++	ret = reset_bits(map[IPA], 0, 3, false);
++	if (!ret)
++		ret = reset_bits(map[AON], 0x10, 0x300, false);
++	if (ret)
++		return dev_err_probe(dev, ret, "reset not released\n");
++	dev_info(dev, "USB/PAM and PHY/UTMI reset asserted and released (read back)\n");
++	return devm_of_platform_populate(dev);
++}
++
++static const struct of_device_id roc1_match[] = {
++	{ .compatible = "sprd,roc1-usb-peripheral" }, {}
++};
++static struct platform_driver roc1_usb = {
++	.probe = roc1_probe,
++	.driver = { .name = "roc1-usb", .of_match_table = roc1_match, .suppress_bind_attrs = true },
++};
++module_platform_driver(roc1_usb);
++MODULE_LICENSE("GPL");

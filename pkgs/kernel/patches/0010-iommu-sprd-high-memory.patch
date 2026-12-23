@@ -1,0 +1,42 @@
+Subject: iommu/sprd: do not cut physical addresses to 32 bits
+
+The page table holds page numbers, which are 32 bits wide, but the driver kept the
+address itself in 32 bits. This tablet has 8 GB of memory.
+---
+ drivers/iommu/sprd-iommu.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -291,9 +291,9 @@ static int sprd_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 	struct sprd_iommu_domain *dom = to_sprd_domain(domain);
+ 	size_t size = pgcount * SPRD_IOMMU_PAGE_SIZE;
+ 	unsigned long flags;
+-	unsigned int i;
++	size_t i;
+ 	u32 *pgt_base_iova;
+-	u32 pabase = (u32)paddr;
++	phys_addr_t ppn = paddr >> SPRD_IOMMU_PAGE_SHIFT;
+ 	unsigned long start = domain->geometry.aperture_start;
+ 	unsigned long end = domain->geometry.aperture_end;
+ 
+@@ -308,13 +308,14 @@ static int sprd_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 		return -EINVAL;
+ 	}
+ 
++	if (ppn > U32_MAX || (pgcount && pgcount - 1 > U32_MAX - ppn))
++		return -ERANGE;
++
+ 	pgt_base_iova = dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT);
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+-	for (i = 0; i < pgcount; i++) {
+-		pgt_base_iova[i] = pabase >> SPRD_IOMMU_PAGE_SHIFT;
+-		pabase += SPRD_IOMMU_PAGE_SIZE;
+-	}
++	for (i = 0; i < pgcount; i++)
++		pgt_base_iova[i] = ppn + i;
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+ 	*mapped = size;

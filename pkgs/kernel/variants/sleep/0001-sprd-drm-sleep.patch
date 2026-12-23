@@ -1,0 +1,60 @@
+Subject: drm/sprd: turn the panel off for system sleep
+
+Only for the test levels of /sys/power/pm_test. Nobody has put the tablet to sleep
+with this kernel.
+---
+ drivers/gpu/drm/sprd/sprd_drm.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/drivers/gpu/drm/sprd/sprd_drm.c b/drivers/gpu/drm/sprd/sprd_drm.c
+--- a/drivers/gpu/drm/sprd/sprd_drm.c
++++ b/drivers/gpu/drm/sprd/sprd_drm.c
+@@ -15,6 +15,7 @@
+ #include <drm/drm_drv.h>
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_modeset_helper.h>
+ #include <drm/drm_of.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+@@ -170,6 +171,32 @@ static void sprd_drm_shutdown(struct platform_device *pdev)
+ 	drm_atomic_helper_shutdown(drm);
+ }
+ 
++/*
++ * Sleep variant (docs/kernel.md, "The three variants"): DPMS off for
++ * system sleep, DPMS on again at resume. drm_mode_config_helper_suspend()
++ * saves the atomic state and disables every CRTC (the path of a
++ * compositor's DPMS off: DSI off, panel shutdown); resume commits the saved
++ * state again, which for an active output is the start from off. With
++ * the output already off (the sleep harness turns it off through sway
++ * first) both commits change nothing.
++ */
++static int sprd_drm_pm_suspend(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++
++	return drm ? drm_mode_config_helper_suspend(drm) : 0;
++}
++
++static int sprd_drm_pm_resume(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++
++	return drm ? drm_mode_config_helper_resume(drm) : 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_drm_pm_ops, sprd_drm_pm_suspend,
++				sprd_drm_pm_resume);
++
+ static const struct of_device_id drm_match_table[] = {
+ 	{ .compatible = "sprd,roc1-display-subsystem", },
+ 	{ /* sentinel */ },
+@@ -183,6 +210,7 @@ static struct platform_driver sprd_drm_driver = {
+ 	.driver = {
+ 		.name = "sprd-drm-drv",
+ 		.of_match_table = drm_match_table,
++		.pm = pm_sleep_ptr(&sprd_drm_pm_ops),
+ 	},
+ };
+ 

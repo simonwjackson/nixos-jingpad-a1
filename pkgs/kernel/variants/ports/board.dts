@@ -1,0 +1,90 @@
+
+/*
+ * variants/ports: the USB-C port in both roles, its attach state, and the microSD
+ * slot. The port starts in device mode, and only a write to the role switch changes
+ * that. The tablet gives no power to a device.
+ */
+/ {
+	model = "JingLing JingPad A1 (ports variant)";
+};
+
+&sc2730_pmic {
+	regulators {
+		vddsdcore: ldo-vddsdcore {
+			regulator-name = "vddsdcore";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		vddsdio: ldo-vddsdio {
+			regulator-name = "vddsdio";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+	};
+
+	typec@380 {
+		compatible = "jingpad,sc2730-typec";
+		reg = <0x380>;
+		interrupt-parent = <&sc2730_pmic>;
+		interrupts = <8 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+&soc {
+	/* This glue owns the same controller and PHY reset. */
+	/delete-node/ usb-wrapper@323bc000;
+
+	usb@20f00000 {
+		compatible = "jingpad,roc1-dwc3-drd";
+		reg = <0 0x20f00000 0 0x100000>, <0 0x323bc000 0 0x4000>;
+		reg-names = "dwc3", "phy";
+		interrupts = <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>;
+		vdd-supply = <&usb33>;
+		sprd,aon = <&aon_apb_regs>;
+		sprd,ipa = <&ipa_ahb_regs>;
+		sprd,pmu = <&pmu_apb_regs>;
+		sprd,g3 = <&anlg_phy_g3_regs>;
+		sprd,top = <&anlg_phy_top_regs>;
+		clocks = <&aonapb_gate CLK_ANA_EB>, <&aonapb_gate CLK_OTG_UTMI_EB>,
+			 <&aonapb_gate CLK_OTG_REF_EN>, <&aonapb_gate CLK_DPHY_REF_EN>,
+			 <&ipa_gate CLK_IPA_USB_EB>, <&ipa_gate CLK_IPA_USB_SUSPEND_EB>,
+			 <&ipa_gate CLK_IPA_USB_REF_EB>, <&ipa_clk CLK_USB_REF>,
+			 <&g12_pll CLK_TWPLL_24M>;
+		clock-names = "analog", "utmi", "otg-ref", "dphy-ref", "core", "suspend",
+			      "ref", "ipa-usb-ref", "ref-source";
+		dr_mode = "otg";
+		usb-role-switch;
+		role-switch-default-mode = "peripheral";
+		maximum-speed = "high-speed";
+		phy_type = "utmi_wide";
+		snps,dis_u3_susphy_quirk;
+		snps,dis_u2_susphy_quirk;
+		snps,dis_enblslpm_quirk;
+	};
+};
+
+/* Five banks of eight lines: the card detect of the microSD slot is line 35. */
+&eic_async { ngpios = <40>; };
+
+&{/soc/ap-apb} {
+	mmc@71100000 {
+		compatible = "sprd,sdhci-r11";
+		reg = <0 0x71100000 0 0x1000>;
+		interrupts = <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&ap_clk CLK_AP_SDIO0_2X>, <&apapb_gate CLK_SDIO0_EB>,
+			 <&aonapb_gate CLK_SDIO0_2X_EN>;
+		clock-names = "sdio", "enable", "2x_enable";
+		assigned-clocks = <&ap_clk CLK_AP_SDIO0_2X>;
+		assigned-clock-parents = <&ana_g5_clk CLK_RPLL>;
+		vmmc-supply = <&vddsdcore>;
+		vqmmc-supply = <&vddsdio>;
+		bus-width = <4>;
+		cd-gpios = <&eic_async 35 GPIO_ACTIVE_HIGH>;
+		disable-wp;
+		no-1-8-v;
+		no-sdio;
+		no-mmc;
+		sprd,phy-delay-sd-highspeed = <0x7f 0x92 0x96 0x96>;
+	};
+};

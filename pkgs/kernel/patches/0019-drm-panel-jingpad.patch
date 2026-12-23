@@ -1,0 +1,613 @@
+Subject: drm/panel: add the panel of the JingPad A1
+
+RM69380 AMOLED, 1512x2072 at 49.57 Hz, the stock timing. Module parameter
+max_level is the highest backlight level, 0 to 40 of the vendor's 255. It can change
+at run time.
+---
+ drivers/gpu/drm/panel/Kconfig                 |   4 +
+ drivers/gpu/drm/panel/Makefile                |   1 +
+ drivers/gpu/drm/panel/panel-jingpad-lattice.c | 578 ++++++++++++++++++++++++++
+ 3 files changed, 583 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1418,3 +1418,7 @@ config DRM_PANEL_XINPENG_XPP055C272
+ 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
+ 	  system interfaces.
+ endmenu
++
++config DRM_PANEL_JINGPAD
++	tristate "JingPad A1 panel (RM69380 behind a CrossLink-NX)"
++	depends on DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE && FPGA_JINGPAD_NX
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -137,3 +137,4 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
+ obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
+ obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
+ obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
++obj-$(CONFIG_DRM_PANEL_JINGPAD) += panel-jingpad-lattice.o
+diff --git a/drivers/gpu/drm/panel/panel-jingpad-lattice.c b/drivers/gpu/drm/panel/panel-jingpad-lattice.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-jingpad-lattice.c
+@@ -0,0 +1,578 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* RM69380 behind the programmed dual-output JingPad CrossLink-NX. */
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/fpga/fpga-mgr.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/regulator/consumer.h>
++#include <linux/reset.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_probe_helper.h>
++
++struct jp_panel {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct backlight_device *bl;
++	struct regulator *bias, *lcd3v3;
++	struct gpio_desc *rail[3], *reset, *logic, *mux;
++	struct reset_control *program;
++	struct pinctrl *pins;
++	struct pinctrl_state *active, *off;
++	struct fpga_manager *mgr;
++	bool bias_on, ldo_on;
++	unsigned int rails_on;
++	struct mutex lock;
++	bool video;
++	unsigned int max; /* the cap for every DCS level write, under lock */
++};
++
++#define JP(p) container_of(p, struct jp_panel, panel)
++#define IMAGE_NAME "jingpad/crosslink-nx.bit"
++
++/* Highest level the backlight device accepts. Every mainline boot sets 0
++ * on the command line, so no session client (brightnessctl,
++ * systemd-backlight) can light the panel. Raise it at run time
++ * (/sys/module/panel_jingpad_lattice/parameters/max_level) only while
++ * somebody looks at the panel.
++ */
++static unsigned int max_level = 40;
++static DEFINE_MUTEX(jp_cap_lock);
++static struct jp_panel *jp_cap_panel; /* the bound panel, under jp_cap_lock */
++
++static int jp_level(struct jp_panel *jp, unsigned int level)
++{
++	/* First 41 entries of the selected vendor DT's brightness-levels. */
++	static const u16 levels[] = { 0, 22, 28, 34, 40, 45, 53, 61, 69, 77,
++		85, 93, 101, 109, 117, 125, 133, 141, 149, 157, 165, 173, 181,
++		189, 197, 205, 213, 221, 229, 237, 245, 253, 261, 269, 277,
++		285, 293, 301, 309, 317, 325 };
++	u16 value;
++	u8 payload[3];
++	ssize_t ret;
++
++	if (level >= ARRAY_SIZE(levels))
++		return -EINVAL;
++	value = levels[level];
++	payload[0] = 0x51;
++	payload[1] = value >> 8;
++	payload[2] = value;
++	ret = mipi_dsi_dcs_write_buffer(jp->dsi, payload, sizeof(payload));
++	return ret < 0 ? ret : ret == sizeof(payload) ? 0 : -EIO;
++}
++
++static int jp_update(struct backlight_device *bl)
++{
++	struct jp_panel *jp = bl_get_data(bl);
++	int ret = 0;
++
++	mutex_lock(&jp->lock);
++	if (jp->video)
++		ret = jp_level(jp, min(backlight_get_brightness(bl), (int)jp->max));
++	mutex_unlock(&jp->lock);
++	return ret;
++}
++
++static const struct backlight_ops jp_bl_ops = { .update_status = jp_update };
++
++/* A new cap: from then on no DCS level write is above it (jp->max); the
++ * backlight device's maximum follows, and the current brightness is
++ * clamped to the cap and applied through the backlight core. Before a
++ * panel binds (the command line) the value is only stored; jp_probe
++ * refuses one above 40.
++ */
++static int max_level_set(const char *val, const struct kernel_param *kp)
++{
++	struct jp_panel *jp;
++	struct backlight_device *bl;
++	unsigned int level;
++	int ret;
++
++	ret = kstrtouint(val, 0, &level);
++	if (ret)
++		return ret;
++	mutex_lock(&jp_cap_lock);
++	jp = jp_cap_panel;
++	if (!jp) {
++		max_level = level;
++		mutex_unlock(&jp_cap_lock);
++		return 0;
++	}
++	if (level > 40) {
++		mutex_unlock(&jp_cap_lock);
++		return -EINVAL;
++	}
++	bl = jp->bl;
++	mutex_lock(&jp->lock);
++	jp->max = level;
++	mutex_unlock(&jp->lock);
++	bl->props.max_brightness = level;
++	max_level = level;
++	ret = backlight_device_set_brightness(bl, min_t(unsigned int, bl->props.brightness, level));
++	dev_info(&jp->dsi->dev, "backlight cap %u at run time, brightness %d: %d\n",
++		 level, bl->props.brightness, ret);
++	mutex_unlock(&jp_cap_lock);
++	return ret;
++}
++
++static const struct kernel_param_ops max_level_ops = {
++	.set = max_level_set,
++	.get = param_get_uint,
++};
++module_param_cb(max_level, &max_level_ops, &max_level, 0644);
++MODULE_PARM_DESC(max_level, "Highest backlight level, 0-40 (default 40); writable at run time");
++
++static void jp_cap_release(void *data)
++{
++	mutex_lock(&jp_cap_lock);
++	jp_cap_panel = NULL;
++	mutex_unlock(&jp_cap_lock);
++}
++
++static int drive(struct gpio_desc *gpio, int value, unsigned int delay_ms)
++{
++	int ret = gpiod_direction_output(gpio, value);
++
++	if (!ret && delay_ms)
++		fsleep(delay_ms * 1000);
++	return ret;
++}
++
++static int jp_unprepare(struct drm_panel *panel)
++{
++	struct jp_panel *jp = JP(panel);
++	int i, ret;
++
++	/* Lattice board order: 1v2, FPGA 1v8, LCD 1v8, then panel reset. */
++	for (i = 0; i < ARRAY_SIZE(jp->rail); i++) {
++		if (!(jp->rails_on & BIT(i)))
++			continue;
++		ret = drive(jp->rail[i], 0, 5);
++		if (ret)
++			return ret;
++		jp->rails_on &= ~BIT(i);
++	}
++	ret = drive(jp->reset, 1, 30); /* active low */
++	if (!ret)
++		ret = pinctrl_select_state(jp->pins, jp->off);
++	if (!ret)
++		ret = drive(jp->mux, 0, 0);
++	if (!ret)
++		ret = reset_control_assert(jp->program);
++	if (ret)
++		return ret;
++	fsleep(5000);
++	if (jp->ldo_on) {
++		ret = regulator_disable(jp->lcd3v3);
++		if (ret)
++			return ret;
++		jp->ldo_on = false;
++	}
++	if (jp->bias_on) {
++		ret = regulator_disable(jp->bias);
++		if (ret)
++			return ret;
++		jp->bias_on = false;
++	}
++	if (regulator_is_enabled(jp->lcd3v3) != 0 || regulator_is_enabled(jp->bias) != 0)
++		return -EBUSY;
++	for (i = 0; i < ARRAY_SIZE(jp->rail); i++)
++		if (gpiod_get_value_cansleep(jp->rail[i]) != 0)
++			return -EIO;
++	if (gpiod_get_value_cansleep(jp->reset) != 1)
++		return -EIO;
++	dev_info(&jp->dsi->dev, "shutdown: GPIO rails and supplies inactive\n");
++	return 0;
++}
++
++/* Vendor DPMS-off may leave the boot vote on vddldo1 and bias. Only
++ * balance a vote on a rail that already reports on; never force-disable
++ * another consumer. GPIO/reset evidence is required before this step.
++ */
++static int release_residual(struct regulator *supply)
++{
++	int ret = regulator_is_enabled(supply);
++
++	if (ret <= 0)
++		return ret;
++	ret = regulator_enable(supply);
++	if (!ret)
++		ret = regulator_disable(supply);
++	if (!ret)
++		ret = regulator_is_enabled(supply);
++	return ret > 0 ? -EBUSY : ret;
++}
++
++static int verify_off(struct jp_panel *jp)
++{
++	int i, ret;
++
++	if (gpiod_get_value_cansleep(jp->reset) != 1)
++		return -EBUSY;
++	for (i = 0; i < ARRAY_SIZE(jp->rail); i++)
++		if (gpiod_get_value_cansleep(jp->rail[i]) != 0)
++			return -EBUSY;
++	ret = release_residual(jp->lcd3v3);
++	if (!ret)
++		ret = release_residual(jp->bias);
++	if (!ret) {
++		msleep(30);
++		dev_info(&jp->dsi->dev, "off: reset asserted, GPIO enables and both supplies inactive\n");
++	}
++	return ret;
++}
++
++/* SC2703 status at each prepare step. The bias driver reports CP_UVP
++ * (negative rail, live 0x41 or latched 0x40 bit 5) as UNDER_VOLTAGE_WARN.
++ * CP_UVP alone is the steady state of this chip: a lit panel under the
++ * vendor kernel at brightness 40 reads 0x09=0x11 0x40=0x20 0x41=0x20, the
++ * same bytes this driver read after the panel reset. The vendor never reads them.
++ * So CP_UVP alone passes at every step; any other flag stops at once. The
++ * last check (final=true) is after the panel reset, before the FPGA load.
++ */
++static int bias_check(struct jp_panel *jp, const char *step, bool final)
++{
++	unsigned int flags = 0;
++	int ret = regulator_get_error_flags(jp->bias, &flags);
++
++	if (!ret && (flags & ~REGULATOR_ERROR_UNDER_VOLTAGE_WARN))
++		ret = -EIO;
++	if (ret)
++		dev_err(&jp->dsi->dev, "prepare: bias %s: %d (flags %#x)\n", step, ret, flags);
++	else if (final)
++		dev_info(&jp->dsi->dev, "bias accepted after panel reset (flags %#x: %s)\n",
++			 flags, flags ? "cp_uvp only, the vendor steady state" : "clean");
++	return ret;
++}
++
++/* State left by U-Boot (cold start) or the vendor kernel (kexec). Off:
++ * reset asserted, rails low; jp_prepare checks the rest. Lit: reset
++ * released, all three rails high, SC2703 0x09 active with only CP_UVP
++ * (the lit vendor steady state). A lit panel is adopted as prepared
++ * and enabled, with votes on the supplies that are on, so the DSI host's
++ * ordered off (roc1_lit_takeover) runs jp_disable and jp_unprepare, the
++ * vendor order. Anything else is mixed: logged, nothing written, not
++ * adopted; jp_prepare then refuses it.
++ */
++static int jp_inherited(struct jp_panel *jp)
++{
++	struct device *dev = &jp->dsi->dev;
++	unsigned int flags = 0;
++	int reset, bias, ldo, rails = 0, i, v, ret;
++
++	reset = gpiod_get_value_cansleep(jp->reset);
++	if (reset < 0)
++		return reset;
++	for (i = 0; i < ARRAY_SIZE(jp->rail); i++) {
++		v = gpiod_get_value_cansleep(jp->rail[i]);
++		if (v < 0)
++			return v;
++		rails |= v << i;
++	}
++	if (reset == 1 && !rails) {
++		dev_info(dev, "inherited panel state: off (reset asserted, rails low)\n");
++		return 0;
++	}
++	bias = regulator_is_enabled(jp->bias);
++	ldo = regulator_is_enabled(jp->lcd3v3);
++	if (bias < 0)
++		return bias;
++	if (ldo < 0)
++		return ldo;
++	if (bias > 0) {
++		ret = regulator_get_error_flags(jp->bias, &flags);
++		if (ret)
++			return ret;
++	}
++	if (reset != 0 || rails != 7 || !bias || (flags & ~REGULATOR_ERROR_UNDER_VOLTAGE_WARN)) {
++		dev_err(dev, "display state mixed: panel reset %s, rails %#x, bias %s (flags %#x), vddldo1 %s; not adopted\n",
++			reset ? "asserted" : "released", rails, bias ? "active" : "off", flags, ldo ? "on" : "off");
++		return 0;
++	}
++	ret = regulator_enable(jp->bias);
++	if (ret)
++		return ret;
++	jp->bias_on = true;
++	if (ldo) {
++		ret = regulator_enable(jp->lcd3v3);
++		if (ret)
++			return ret;
++		jp->ldo_on = true;
++	}
++	jp->rails_on = GENMASK(ARRAY_SIZE(jp->rail) - 1, 0);
++	jp->panel.prepared = true;
++	jp->panel.enabled = true;
++	dev_info(dev, "inherited panel state: lit (reset released, rails 1v2/1v8/lcd1v8 on, bias active flags %#x, vddldo1 %s); adopted for the ordered off\n",
++		 flags, ldo ? "on" : "off");
++	return 0;
++}
++
++static int jp_prepare(struct drm_panel *panel)
++{
++	static const char * const after_rail[] = { "after fpga1v2", "after fpga1v8", "after lcd1v8" };
++	struct jp_panel *jp = JP(panel);
++	struct fpga_image_info image = { .firmware_name = IMAGE_NAME };
++	int i, ret;
++
++	ret = verify_off(jp);
++	if (ret) {
++		dev_err(&jp->dsi->dev, "prepare: off baseline %d\n", ret);
++		return ret;
++	}
++	ret = regulator_enable(jp->bias);
++	if (ret) {
++		dev_err(&jp->dsi->dev, "prepare: bias enable %d\n", ret);
++		return ret;
++	}
++	jp->bias_on = true;
++	ret = bias_check(jp, "after enable", false);
++	if (!ret)
++		ret = drive(jp->logic, 0, 0);
++	if (!ret)
++		ret = drive(jp->mux, 1, 0);
++	if (!ret)
++		ret = pinctrl_select_state(jp->pins, jp->active);
++	if (!ret)
++		ret = reset_control_reset(jp->program);
++	if (ret)
++		goto unwind;
++	fsleep(5000);
++	for (i = 0; i < ARRAY_SIZE(jp->rail); i++) {
++		ret = drive(jp->rail[i], 1, 5);
++		if (ret)
++			goto unwind;
++		jp->rails_on |= BIT(i);
++		if (gpiod_get_value_cansleep(jp->rail[i]) != 1) {
++			ret = -EIO;
++			goto unwind;
++		}
++		ret = bias_check(jp, after_rail[i], false);
++		if (ret)
++			goto unwind;
++	}
++	ret = regulator_enable(jp->lcd3v3);
++	if (ret)
++		goto unwind;
++	jp->ldo_on = true;
++	ret = regulator_get_voltage(jp->lcd3v3);
++	if (ret != 3300000) {
++		ret = ret < 0 ? ret : -ERANGE;
++		goto unwind;
++	}
++	dev_info(&jp->dsi->dev, "vddldo1 selector=3300000 uV\n");
++	ret = bias_check(jp, "after vddldo1", false);
++	if (!ret)
++		ret = drive(jp->reset, 0, 5);
++	if (!ret)
++		ret = drive(jp->reset, 1, 5);
++	if (!ret)
++		ret = drive(jp->reset, 0, 20);
++	if (!ret)
++		ret = bias_check(jp, "after panel reset", true);
++	if (!ret)
++		ret = fpga_mgr_lock(jp->mgr);
++	if (!ret) {
++		ret = fpga_mgr_load(jp->mgr, &image);
++		fpga_mgr_unlock(jp->mgr);
++	}
++	if (!ret)
++		return 0;
++unwind:
++	dev_err(&jp->dsi->dev, "prepare: stopped %d, unwinding\n", ret);
++	if (jp_unprepare(panel))
++		dev_err(&jp->dsi->dev, "rail shutdown unconfirmed\n");
++	return ret;
++}
++
++static int jp_enable(struct drm_panel *panel)
++{
++	struct jp_panel *jp = JP(panel);
++	int ret;
++
++	/* Host must call after HS clock and first black scanout. */
++	mutex_lock(&jp->lock);
++	ret = jp_level(jp, min(backlight_get_brightness(jp->bl), (int)jp->max));
++	jp->video = !ret;
++	mutex_unlock(&jp->lock);
++	return ret;
++}
++
++static int jp_disable(struct drm_panel *panel)
++{
++	struct jp_panel *jp = JP(panel);
++	const u8 off[] = { 0x28, 0 }, sleep[] = { 0x10, 0 };
++	struct mipi_dsi_msg msg = { .channel = jp->dsi->channel, .type = 0x39,
++		.tx_len = sizeof(off), .tx_buf = off };
++	int ret;
++
++	mutex_lock(&jp->lock);
++	jp->video = false;
++	ret = jp_level(jp, 0);
++	mutex_unlock(&jp->lock);
++	if (ret)
++		return ret;
++	msleep(50);
++	ret = jp->dsi->host->ops->transfer(jp->dsi->host, &msg);
++	if (ret != sizeof(off))
++		return ret < 0 ? ret : -EIO;
++	msleep(50);
++	msg.tx_buf = sleep;
++	ret = jp->dsi->host->ops->transfer(jp->dsi->host, &msg);
++	return ret < 0 ? ret : ret == sizeof(sleep) ? 0 : -EIO;
++}
++
++static int jp_modes(struct drm_panel *panel, struct drm_connector *connector)
++{
++	static const struct drm_display_mode stock = {
++		.clock = 192000, .hdisplay = 1512, .hsync_start = 1662,
++		.hsync_end = 1670, .htotal = 1820, .vdisplay = 2072,
++		.vsync_start = 2102, .vsync_end = 2115, .vtotal = 2128,
++		.width_mm = 68, .height_mm = 121,
++	};
++	return drm_connector_helper_get_modes_fixed(connector, &stock);
++}
++
++static const struct drm_panel_funcs jp_funcs = { .prepare = jp_prepare,
++	.enable = jp_enable, .disable = jp_disable, .unprepare = jp_unprepare, .get_modes = jp_modes };
++
++static void put_mgr(void *data)
++{
++	fpga_mgr_put(data);
++}
++
++/* A supply whose vote this driver still holds stays referenced at unbind:
++ * its disable failed, so the rail may still be on, and putting the
++ * reference would free a consumer with an enable count (the regulator core
++ * WARNs in _regulator_put; seen on the first cold start). A balanced supply is put as usual.
++ */
++static void put_supplies(void *data)
++{
++	struct jp_panel *jp = data;
++
++	if (jp->ldo_on)
++		dev_err(&jp->dsi->dev, "vddldo1 vote kept at unbind: its shutdown is unconfirmed\n");
++	else
++		regulator_put(jp->lcd3v3);
++	if (jp->bias_on)
++		dev_err(&jp->dsi->dev, "bias vote kept at unbind: its shutdown is unconfirmed\n");
++	else
++		regulator_put(jp->bias);
++}
++
++static int jp_probe(struct mipi_dsi_device *dsi)
++{
++	static const char * const rails[] = { "fpga1v2", "fpga1v8", "lcd1v8" };
++	struct backlight_properties props = { .type = BACKLIGHT_RAW };
++	struct device *dev = &dsi->dev;
++	struct device_node *np;
++	struct jp_panel *jp;
++	int i, ret;
++
++	jp = devm_drm_panel_alloc(dev, struct jp_panel, panel, &jp_funcs, DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(jp))
++		return PTR_ERR(jp);
++	jp->dsi = dsi;
++	mutex_init(&jp->lock);
++	jp->bias = regulator_get(dev, "bias");
++	if (IS_ERR(jp->bias))
++		return PTR_ERR(jp->bias);
++	jp->lcd3v3 = regulator_get(dev, "lcd3v3");
++	if (IS_ERR(jp->lcd3v3)) {
++		regulator_put(jp->bias);
++		return PTR_ERR(jp->lcd3v3);
++	}
++	ret = devm_add_action_or_reset(dev, put_supplies, jp);
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(rails); i++) {
++		jp->rail[i] = devm_gpiod_get(dev, rails[i], GPIOD_ASIS);
++		if (IS_ERR(jp->rail[i]))
++			return PTR_ERR(jp->rail[i]);
++	}
++	jp->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	jp->logic = devm_gpiod_get(dev, "logic-reset", GPIOD_ASIS);
++	jp->mux = devm_gpiod_get(dev, "mux", GPIOD_ASIS);
++	if (IS_ERR(jp->reset))
++		return PTR_ERR(jp->reset);
++	if (IS_ERR(jp->logic))
++		return PTR_ERR(jp->logic);
++	if (IS_ERR(jp->mux))
++		return PTR_ERR(jp->mux);
++	jp->pins = devm_pinctrl_get(dev);
++	if (IS_ERR(jp->pins))
++		return PTR_ERR(jp->pins);
++	jp->active = pinctrl_lookup_state(jp->pins, "fpga-active");
++	jp->off = pinctrl_lookup_state(jp->pins, "fpga-off");
++	if (IS_ERR(jp->active))
++		return PTR_ERR(jp->active);
++	if (IS_ERR(jp->off))
++		return PTR_ERR(jp->off);
++	jp->program = devm_reset_control_get_exclusive(dev, NULL);
++	if (IS_ERR(jp->program))
++		return PTR_ERR(jp->program);
++	np = of_parse_phandle(dev->of_node, "fpga-mgr", 0);
++	if (!np)
++		return -EINVAL;
++	jp->mgr = of_fpga_mgr_get(np);
++	of_node_put(np);
++	if (IS_ERR(jp->mgr))
++		return PTR_ERR(jp->mgr) == -ENODEV ? -EPROBE_DEFER : PTR_ERR(jp->mgr);
++	ret = devm_add_action_or_reset(dev, put_mgr, jp->mgr);
++	if (ret)
++		return ret;
++	/* The cap and its run-time setter see one value: the register and
++	 * jp_cap_panel are set under jp_cap_lock.
++	 */
++	mutex_lock(&jp_cap_lock);
++	if (jp_cap_panel || max_level > 40) {
++		mutex_unlock(&jp_cap_lock);
++		return dev_err_probe(dev, -EINVAL, "max_level %u is above 40, or a second panel\n", max_level);
++	}
++	jp->max = props.max_brightness = max_level;
++	jp->bl = devm_backlight_device_register(dev, "jingpad-oled", dev, jp, &jp_bl_ops, &props);
++	if (IS_ERR(jp->bl)) {
++		mutex_unlock(&jp_cap_lock);
++		return PTR_ERR(jp->bl);
++	}
++	jp_cap_panel = jp;
++	mutex_unlock(&jp_cap_lock);
++	ret = devm_add_action_or_reset(dev, jp_cap_release, NULL);
++	if (ret)
++		return ret;
++	dev_info(dev, "backlight jingpad-oled: levels 0-%u, starts at 0\n", jp->max);
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST;
++	dsi->hs_rate = 1260000000;
++	dsi->lp_rate = 10000000;
++	mipi_dsi_set_drvdata(dsi, jp);
++	ret = jp_inherited(jp);
++	if (ret)
++		return dev_err_probe(dev, ret, "inherited state read\n");
++	drm_panel_add(&jp->panel);
++	/* The DRM bind, and with it the ordered off, can run inside this call. */
++	ret = devm_mipi_dsi_attach(dev, dsi);
++	if (ret) {
++		if (jp->panel.prepared)
++			dev_err(dev, "attach %d with the inherited lit panel still on\n", ret);
++		drm_panel_remove(&jp->panel);
++	}
++	return ret;
++}
++
++static void jp_remove(struct mipi_dsi_device *dsi)
++{
++	struct jp_panel *jp = mipi_dsi_get_drvdata(dsi);
++
++	drm_panel_remove(&jp->panel);
++}
++static const struct of_device_id jp_match[] = { { .compatible = "jingling,jingpad-lattice-panel" }, {} };
++MODULE_DEVICE_TABLE(of, jp_match);
++static struct mipi_dsi_driver jp_driver = { .probe = jp_probe, .remove = jp_remove,
++	.driver = { .name = "jingpad-lattice-panel", .of_match_table = jp_match } };
++module_mipi_dsi_driver(jp_driver);
++MODULE_FIRMWARE(IMAGE_NAME);
++MODULE_LICENSE("GPL");

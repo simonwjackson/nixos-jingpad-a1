@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * JingLing JingPad A1 (Unisoc UD710, also sold as T7510): what a start needs.
+ * Memory, storage, PMIC, buttons, USB in device mode, and the display, which the
+ * bootloader leaves on. ud710-jingpad-a1-minimal.dts is this and nothing more.
+ *
+ * U-Boot changes this tree before it starts Linux (docs/boot-chain.md):
+ * - It ignores the command line in the boot image. It takes /chosen/bootargs and
+ *   adds its own words. pkgs/boot-image writes bootargs into the finished file.
+ * - It applies the overlay in the partition "dtbo". The overlay finds its targets
+ *   through /__symbols__. When one is missing, U-Boot destroys this tree and still
+ *   starts the kernel, which then hangs before any watchdog runs.
+ */
+
+/dts-v1/;
+
+#include "ud710.dtsi"
+#include "sc2730.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "JingLing JingPad A1";
+	compatible = "jingling,jingpad-a1", "sprd,ud710";
+
+	aliases {
+		serial1 = &uart1;
+		/* The I2C driver takes its bus number from the alias. */
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c4;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial1:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x1 0xfffff000>;
+	};
+
+	/*
+	 * Everything that the vendor's kernel reserves: secure monitor, trusted OS,
+	 * modem and DSP memory. One region of the vendor is missing on purpose:
+	 * 0x85500000 (crash dumps), because U-Boot puts the initramfs there.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ddrbist@80000000 { reg = <0x0 0x80000000 0x0 0x1000>; no-map; };
+		audio@87400000 { reg = <0x0 0x87400000 0x0 0x400000>; no-map; };
+		audiodsp@89000000 { reg = <0x0 0x89000000 0x0 0x600000>; no-map; };
+		sipc@89600000 { reg = <0x0 0x89600000 0x0 0x3000000>; no-map; };
+		vdsp@93e00000 { reg = <0x0 0x93e00000 0x0 0x200000>; no-map; };
+		sml@94000000 { reg = <0x0 0x94000000 0x0 0x40000>; no-map; };
+		tos@94040000 { reg = <0x0 0x94040000 0x0 0x5fc0000>; no-map; };
+
+		/*
+		 * This memory survives a reset, so the next start can read the log
+		 * of this one in /sys/fs/pstore.
+		 */
+		ramoops@100100000 {
+			compatible = "ramoops";
+			reg = <0x1 0x00100000 0x0 0x200000>;
+			record-size = <0x40000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x40000>;
+		};
+
+		/*
+		 * The display's own memory: 64 MiB inside the window that its driver
+		 * accepts, aligned to 2 MiB for CMA. The buffers of the DRM device and
+		 * the dma-buf heap "scanout@fb200000" come from here. The two ends of
+		 * the vendor's region outside it stay reserved. Four or five full
+		 * screens of 12.5 MB fit.
+		 */
+		fd-head@fb1c0000 { reg = <0x0 0xfb1c0000 0x0 0x40000>; no-map; };
+		scanout: scanout@fb200000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfb200000 0x0 0x4000000>;
+			reusable;
+		};
+		framebuffer-tail@ff200000 { reg = <0x0 0xff200000 0x0 0x1c0000>; no-map; };
+		/* U-Boot's logo is in here (0xff6c0000) and still on the screen. */
+		writeback@ff3c0000 { reg = <0x0 0xff3c0000 0x0 0xc00000>; no-map; };
+		debug@100000000 { reg = <0x1 0x00000000 0x0 0x1000>; no-map; };
+	};
+
+	/* Lines and polarities from the vendor's device tree. */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power Key";
+			linux,code = <KEY_POWER>;
+			gpios = <&pmic_eic 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <2>;
+			wakeup-source;
+		};
+
+		key-volumeup {
+			label = "Volume Up Key";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pmic_eic 4 GPIO_ACTIVE_HIGH>;
+			debounce-interval = <2>;
+		};
+
+		key-volumedown {
+			label = "Volume Down Key";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&ap_gpio 124 GPIO_ACTIVE_LOW>;
+			debounce-interval = <2>;
+		};
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <8000000>;
+		charge-term-current-microamp = <120000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		factory-internal-resistance-micro-ohms = <80000>;
+		voltage-min-design-microvolt = <3490000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 =
+			<4334000 100>, <4272000 95>, <4218000 90>, <4160000 85>,
+			<4109000 80>, <4068000 75>, <3999000 70>, <3964000 65>,
+			<3923000 60>, <3876000 55>, <3847000 50>, <3824000 45>,
+			<3803000 40>, <3787000 35>, <3773000 30>, <3757000 25>,
+			<3742000 20>, <3720000 15>, <3689000 10>, <3675000 5>,
+			<3400000 0>;
+		resistance-temp-table =
+			<45 100>, <25 100>, <10 483>, <0 680>,
+			<(-10) 789>, <(-20) 816>;
+	};
+
+	display-subsystem {
+		compatible = "sprd,roc1-display-subsystem";
+		ports = <&dpu_port>;
+		memory-region = <&scanout>;
+	};
+
+	/*
+	 * Targets for U-Boot's overlay that nothing here uses. No compatible, so no
+	 * device comes from what the overlay adds. The property gives each node the
+	 * phandle that the overlay needs.
+	 */
+	jingpad-dtbo-sink {
+		jingpad,dtbo-targets = <&dtbo_eic_async &dtbo_i2c3 &dtbo_spi0
+					&dtbo_spi1 &dtbo_spi3 &dtbo_ddr_dfs>;
+
+		dtbo_eic_async: eic-async { };
+		dtbo_i2c3: i2c3 { };
+		dtbo_spi0: spi0 { };
+		dtbo_spi1: spi1 { };
+		dtbo_spi3: spi3 { };
+		dtbo_ddr_dfs: ddr-dfs { };
+	};
+
+	/* Exactly the labels that the stock overlay asks for. */
+	__symbols__ {
+		ap_gpio = &ap_gpio;
+		pmic_eic = &pmic_eic;
+		eic_async = &dtbo_eic_async;
+		i2c3 = &dtbo_i2c3;
+		spi0 = &dtbo_spi0;
+		spi1 = &dtbo_spi1;
+		spi3 = &dtbo_spi3;
+		ddr_dfs = &dtbo_ddr_dfs;
+	};
+};
+
+&uart1 {
+	status = "okay";
+};
+
+/* Internal storage. */
+&ufs {
+	/* With two lanes the link start fails: "Tx lane mismatch". */
+	lanes-per-direction = <1>;
+	vcc-supply = <&vddemmccore>;
+	status = "okay";
+};
+
+/* Off: its warning goes to a handler that only the vendor's kernel installs. */
+&watchdog {
+	status = "disabled";
+};
+
+&pmic_fgu {
+	monitored-battery = <&battery>;
+	/* The vendor's sprd,calib-resistance-real. */
+	sprd,calib-resistance-micro-ohms = <10000>;
+};
+
+&sc2730_pmic {
+	interrupts = <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>;
+
+	/* The one watchdog: jp.bomb= starts it, systemd feeds it. */
+	pmic_wdt: watchdog@40 {
+		compatible = "jingpad,sc2730-wdt";
+		reg = <0x40>;
+	};
+
+	regulators {
+		compatible = "sprd,sc2730-regulator";
+
+		/* The flash supply. A kernel that ends in a kexec switches it off. */
+		vddemmccore: ldo-vddemmccore {
+			regulator-name = "vddemmccore";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		usb33: ldo-vddusb33 {
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		lcd3v3: ldo-vddldo1 {
+			regulator-name = "vddldo1";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+	};
+};
+
+&pin_controller {
+	nx_active: nx-active { pins = "ROC1_SD2_D3"; function = "func2"; };
+	nx_off: nx-off { pins = "ROC1_SD2_D3"; function = "func4"; };
+};
+
+&{/soc/aon} {
+	/* The controller that also changes the CPU voltage. */
+	hw_i2c: i2c@32370000 {
+		compatible = "jingling,jingpad-display-i2c";
+		reg = <0 0x32370000 0 0x1000>;
+		clocks = <&aonapb_gate CLK_AON_I2C1_EB>;
+		clock-names = "enable";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		bias: regulator@4b {
+			compatible = "sprd,sc2703-display-bias";
+			reg = <0x4b>;
+			regulator-name = "sc2703-display";
+		};
+	};
+};
+
+&{/soc/ap-apb} {
+	/* The display bridge, a Lattice FPGA that forgets its program. */
+	spi@70900000 {
+		compatible = "sprd,sc9860-spi";
+		reg = <0 0x70900000 0 0x1000>;
+		interrupts = <GIC_SPI 6 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&apapb_gate CLK_SPI1_EB>, <&ap_clk CLK_AP_SPI1>, <&g12_pll CLK_TWPLL_192M>;
+		clock-names = "enable", "spi", "source";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nx: fpga@0 {
+			compatible = "jingling,jingpad-crosslink-nx";
+			reg = <0>;
+			spi-max-frequency = <48000000>;
+			program-gpios = <&ap_gpio 137 GPIO_ACTIVE_LOW>;
+			#reset-cells = <1>;
+		};
+	};
+};
+
+&soc {
+	/* USB-C, device mode at high speed. The glue sets up the PHY itself. */
+	usb-wrapper@323bc000 {
+		compatible = "sprd,roc1-usb-peripheral";
+		reg = <0 0x323bc000 0 0x4000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		vdd-supply = <&usb33>;
+		sprd,aon = <&aon_apb_regs>;
+		sprd,ipa = <&ipa_ahb_regs>;
+		sprd,pmu = <&pmu_apb_regs>;
+		sprd,g3 = <&anlg_phy_g3_regs>;
+		sprd,top = <&anlg_phy_top_regs>;
+		clocks = <&aonapb_gate CLK_ANA_EB>, <&aonapb_gate CLK_OTG_UTMI_EB>,
+			 <&aonapb_gate CLK_OTG_REF_EN>, <&aonapb_gate CLK_DPHY_REF_EN>,
+			 <&ipa_gate CLK_IPA_USB_EB>, <&ipa_gate CLK_IPA_USB_SUSPEND_EB>,
+			 <&ipa_gate CLK_IPA_USB_REF_EB>, <&ipa_clk CLK_USB_REF>,
+			 <&g12_pll CLK_TWPLL_24M>;
+		clock-names = "analog", "utmi", "otg-ref", "dphy-ref", "core", "suspend",
+			      "ref", "ipa-usb-ref", "ref-source";
+
+		usb@20f00000 {
+			compatible = "snps,dwc3";
+			reg = <0x0 0x20f00000 0x0 0x100000>;
+			interrupts = <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>;
+			dr_mode = "peripheral";
+			maximum-speed = "high-speed";
+			phy_type = "utmi_wide";
+			snps,dis_u3_susphy_quirk;
+			snps,dis_u2_susphy_quirk;
+			snps,dis_enblslpm_quirk;
+		};
+	};
+
+	dpu@20300000 {
+		compatible = "sprd,roc1-r3p0-dpu";
+		reg = <0 0x20300000 0 0x1000>;
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&apahb_gate CLK_DISPC_EB>, <&ap_clk CLK_AP_DISPC0>,
+			 <&ap_clk CLK_AP_DISPC0_DPI>, <&g12_pll CLK_TWPLL_384M>,
+			 <&g12_pll CLK_TWPLL_192M>;
+		clock-names = "enable", "core", "dpi", "core-parent", "dpi-parent";
+		sprd,ap-ahb = <&ap_ahb_regs>;
+
+		dpu_port: port { dpu_out: endpoint { remote-endpoint = <&dsi_in>; }; };
+	};
+
+	dsi@20400000 {
+		compatible = "sprd,roc1-dsi";
+		reg = <0 0x20400000 0 0x1000>;
+		clocks = <&apahb_gate CLK_DSI_EB>;
+		clock-names = "enable";
+		sprd,ap-ahb = <&ap_ahb_regs>;
+		sprd,pmu = <&pmu_apb_regs>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port { dsi_in: endpoint { remote-endpoint = <&dpu_out>; }; };
+
+		panel@0 {
+			compatible = "jingling,jingpad-lattice-panel";
+			reg = <0>;
+			fpga-mgr = <&nx>;
+			resets = <&nx 0>;
+			bias-supply = <&bias>;
+			lcd3v3-supply = <&lcd3v3>;
+			reset-gpios = <&ap_gpio 50 GPIO_ACTIVE_LOW>;
+			lcd1v8-gpios = <&ap_gpio 60 GPIO_ACTIVE_HIGH>;
+			fpga1v8-gpios = <&ap_gpio 72 GPIO_ACTIVE_HIGH>;
+			fpga1v2-gpios = <&ap_gpio 73 GPIO_ACTIVE_HIGH>;
+			logic-reset-gpios = <&ap_gpio 159 GPIO_ACTIVE_HIGH>;
+			mux-gpios = <&ap_gpio 139 GPIO_ACTIVE_HIGH>;
+			pinctrl-names = "fpga-active", "fpga-off";
+			pinctrl-0 = <&nx_active>;
+			pinctrl-1 = <&nx_off>;
+		};
+	};
+};

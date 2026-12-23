@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * For the rescue image, so also for the very first start: only what a tablet needs
+ * to be reached over USB. A tree with these parts has started from U-Boot
+ * (docs/hardware.md). None of the other parts has.
+ */
+#include "ud710-jingpad-a1-common.dtsi"

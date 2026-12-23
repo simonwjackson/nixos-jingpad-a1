@@ -1,0 +1,24 @@
+Subject: clk: sprd: count the integer PLL divider in MHz
+
+In integer mode the driver multiplies the reference by N * 10 MHz. The vendor's
+4.14 tree uses 1 MHz. On the UD710 the three CPU PLLs are in integer mode at
+start: with 10 MHz the driver reports 9.62 GHz where 962 MHz is meant.
+
+Nobody has checked the other Unisoc SoCs that share this helper, so this is a
+local patch and not a proposal for Linux as it stands.
+---
+ drivers/clk/sprd/pll.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sprd/pll.c b/drivers/clk/sprd/pll.c
+--- a/drivers/clk/sprd/pll.c
++++ b/drivers/clk/sprd/pll.c
+@@ -122,7 +122,7 @@ static unsigned long _sprd_pll_recalc_rate(const struct sprd_pll *pll,
+ 		refin = refin / 2;
+ 
+ 	if (!pinternal(pll, cfg, PLL_DIV_S)) {
+-		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_10M;
++		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_1M;
+ 	} else {
+ 		nint = pinternal_val(pll, cfg, PLL_NINT);
+ 		if (pinternal(pll, cfg, PLL_SDM_EN))

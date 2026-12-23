@@ -1,0 +1,335 @@
+Subject: ASoC: sprd: hold the speaker amplifiers of the JingPad A1 in reset
+
+It owns both reset lines from the start and lets one amplifier go only for the short
+fixed tone of the card in pkgs/modules/jingpad-audio.
+---
+ sound/soc/sprd/Kconfig           |   4 +
+ sound/soc/sprd/Makefile          |   1 +
+ sound/soc/sprd/jingpad-aw87519.c | 240 +++++++++++++++++++++++++++++++++++++++
+ sound/soc/sprd/roc1-daily.h      |  55 +++++++++
+ 4 files changed, 300 insertions(+)
+
+diff --git a/sound/soc/sprd/Kconfig b/sound/soc/sprd/Kconfig
+--- a/sound/soc/sprd/Kconfig
++++ b/sound/soc/sprd/Kconfig
+@@ -18,3 +18,7 @@ config SND_SOC_SPRD_MCDT
+ 	  and other AP/CP subsystem.
+ 
+ endmenu
++
++config SND_SOC_JINGPAD_AW87519
++	bool "JingPad A1 AW87519 speaker amplifiers, held in reset unless enabled"
++	depends on I2C && GPIOLIB
+diff --git a/sound/soc/sprd/Makefile b/sound/soc/sprd/Makefile
+--- a/sound/soc/sprd/Makefile
++++ b/sound/soc/sprd/Makefile
+@@ -6,3 +6,4 @@ snd-soc-sprd-platform-y := sprd-pcm-dma.o sprd-pcm-compress.o
+ obj-$(CONFIG_SND_SOC_SPRD) += snd-soc-sprd-platform.o
+ 
+ obj-$(CONFIG_SND_SOC_SPRD_MCDT) += sprd-mcdt.o
++obj-$(CONFIG_SND_SOC_JINGPAD_AW87519) += jingpad-aw87519.o
+diff --git a/sound/soc/sprd/jingpad-aw87519.c b/sound/soc/sprd/jingpad-aw87519.c
+new file mode 100644
+--- /dev/null
++++ b/sound/soc/sprd/jingpad-aw87519.c
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* AW87519 speaker PA of the JingPad A1, two on I2C4 (0x58 vendor channel 0,
++ * 0x5b channel 1). Built in: each PA is held in
++ * reset (its reset line driven low) from the I2C4 probe on, whether or not
++ * the audio module loads. The audio card enables
++ * one PA, and only when somebody set its "Speaker PA" control, for
++ * one playback stream; this driver puts it back in reset after the stream,
++ * or after AW87519_MAX_ON_MS whatever happens.
++ *
++ * The register lists are the vendor's (UBports e81d25a48
++ * sound/soc/sprd/codec/sprd/aw87xxx/aw87xxx.c, "old" parsing: the whole
++ * file is register/value pairs, written in file order):
++ *   aw87xxx_pid_59_rcv_0.bin = _rcv_1.bin (C1 .011 vendor partition,
++ *     sha256 3142b77f…): the quietest vendor scene (PAGR 0x05 = 0x05;
++ *     music 0x0c, voice and fm 0x10), with the vendor current limit,
++ *     boost and AGC values as they are; SYSCTRL (0x01) last.
++ *   aw87xxx_pid_59_off_*.bin (47dc540c…): SYSCTRL = 0x00.
++ * aw87xxx_hw_on: reset low 2 ms, high, 2 ms; aw87xxx_hw_off: reset low,
++ * 2 ms. The vendor retries an I2C transfer five times; here a failed
++ * transfer, a wrong chip ID or a readback mismatch disables the PA (off
++ * scene, reset) and fails, with no retry. Registers 0x01..0x0a are read
++ * back (aw87519.h: the read/write table); 0x60..0x69 are outside that
++ * table and are written only.
++ */
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/workqueue.h>
++#include "roc1-daily.h"
++
++#define AW87519_CHIPID		0x00
++#define AW87519_SYSCTRL		0x01
++#define AW87519_PAGR		0x05
++#define AW87519_ID		0x59
++#define AW87519_RW_LAST		0x0a	/* aw87519.h AW87519_REG_PAGC1PR */
++#define AW87519_MAX_ON_MS	4000
++
++static const u8 rcv_scene[][2] = {
++	{ 0x69, 0xb7 }, { 0x69, 0xb7 }, { 0x02, 0x09 }, { 0x03, 0xc8 },
++	{ 0x04, 0x11 }, { 0x05, 0x05 }, { 0x06, 0x53 }, { 0x07, 0x4e },
++	{ 0x08, 0x0b }, { 0x09, 0x08 }, { 0x0a, 0x4b }, { 0x60, 0x16 },
++	{ 0x61, 0x20 }, { 0x62, 0x01 }, { 0x63, 0x0b }, { 0x64, 0xc5 },
++	{ 0x65, 0xa4 }, { 0x66, 0x78 }, { 0x67, 0xc4 }, { 0x68, 0x90 },
++	{ 0x01, 0xf8 },	/* SYSCTRL last; PAGR (0x05) = 0x05 above */
++};
++
++struct aw87519 {
++	struct i2c_client *client;
++	struct gpio_desc *reset;	/* active low: logical 1 = line low */
++	struct mutex lock;
++	struct delayed_work limit;
++	bool enabled;
++};
++
++/* An output driving 0. gpio-sprd's get reads SPRD_GPIO_DATA, the output
++ * value it drives, not the pad level.
++ */
++static bool line_low(struct aw87519 *pa)
++{
++	return gpiod_get_direction(pa->reset) == 0 /* output */ &&
++	       gpiod_get_raw_value_cansleep(pa->reset) == 0;
++}
++
++static int off_locked(struct aw87519 *pa)
++{
++	struct device *dev = &pa->client->dev;
++	int ret = 0;
++
++	cancel_delayed_work(&pa->limit);
++	if (pa->enabled)
++		ret = i2c_smbus_write_byte_data(pa->client, AW87519_SYSCTRL, 0x00);
++	gpiod_set_value_cansleep(pa->reset, 1);
++	usleep_range(2000, 2500);
++	pa->enabled = false;
++	if (!line_low(pa)) {
++		dev_err(dev, "reset line NOT low after disable\n");
++		return -EIO;
++	}
++	dev_info(dev, "off scene %d; reset asserted, line low\n", ret);
++	return ret < 0 ? ret : 0;
++}
++
++static void limit_work(struct work_struct *work)
++{
++	struct aw87519 *pa = container_of(to_delayed_work(work), struct aw87519, limit);
++
++	mutex_lock(&pa->lock);
++	if (pa->enabled) {
++		dev_warn(&pa->client->dev, "on for %d ms: disabled by the time limit\n",
++			 AW87519_MAX_ON_MS);
++		off_locked(pa);
++	}
++	mutex_unlock(&pa->lock);
++}
++
++int jingpad_aw87519_enable(struct device *dev)
++{
++	struct aw87519 *pa = dev_get_drvdata(dev);
++	unsigned int i;
++	int id, ret = 0, val;
++
++	if (!pa)
++		return -ENODEV;
++	mutex_lock(&pa->lock);
++	if (pa->enabled || !line_low(pa)) {
++		mutex_unlock(&pa->lock);
++		return -EBUSY;
++	}
++	gpiod_set_value_cansleep(pa->reset, 0);
++	usleep_range(2000, 2500);
++	pa->enabled = true;
++	id = i2c_smbus_read_byte_data(pa->client, AW87519_CHIPID);
++	if (id != AW87519_ID) {
++		dev_err(dev, "chip ID %d, want 0x59\n", id);
++		ret = id < 0 ? id : -ENODEV;
++	}
++	for (i = 0; !ret && i < ARRAY_SIZE(rcv_scene); i++) {
++		u8 reg = rcv_scene[i][0], v = rcv_scene[i][1];
++
++		ret = i2c_smbus_write_byte_data(pa->client, reg, v);
++		if (ret || reg > AW87519_RW_LAST)
++			continue;
++		val = i2c_smbus_read_byte_data(pa->client, reg);
++		if (val != v) {
++			dev_err(dev, "reg %02x reads %d, wrote %02x\n", reg, val, v);
++			ret = val < 0 ? val : -EIO;
++		}
++	}
++	if (ret) {
++		dev_err(dev, "enable FAILED %d\n", ret);
++		off_locked(pa);
++	} else {
++		dev_info(dev, "chip ID 0x59; rcv scene written, %zu writes, PAGR 0x05, SYSCTRL 0xf8 last\n",
++			 ARRAY_SIZE(rcv_scene));
++		schedule_delayed_work(&pa->limit, msecs_to_jiffies(AW87519_MAX_ON_MS));
++	}
++	mutex_unlock(&pa->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(jingpad_aw87519_enable);
++
++int jingpad_aw87519_disable(struct device *dev)
++{
++	struct aw87519 *pa = dev_get_drvdata(dev);
++	int ret;
++
++	if (!pa)
++		return -ENODEV;
++	mutex_lock(&pa->lock);
++	ret = off_locked(pa);
++	mutex_unlock(&pa->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(jingpad_aw87519_disable);
++
++bool jingpad_aw87519_in_reset(struct device *dev)
++{
++	struct aw87519 *pa = dev_get_drvdata(dev);
++	bool low;
++
++	if (!pa)
++		return false;
++	mutex_lock(&pa->lock);
++	low = !pa->enabled && line_low(pa);
++	mutex_unlock(&pa->lock);
++	return low;
++}
++EXPORT_SYMBOL_GPL(jingpad_aw87519_in_reset);
++
++static ssize_t state_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct aw87519 *pa = dev_get_drvdata(dev);
++	bool enabled, low;
++
++	mutex_lock(&pa->lock);
++	enabled = pa->enabled;
++	low = line_low(pa);
++	mutex_unlock(&pa->lock);
++	return sysfs_emit(buf, "%s line %s\n", enabled ? "enabled rcv" : "reset",
++			  low ? "low" : "HIGH");
++}
++static DEVICE_ATTR_RO(state);
++
++static struct attribute *aw87519_attrs[] = { &dev_attr_state.attr, NULL };
++ATTRIBUTE_GROUPS(aw87519);
++
++static void cancel_limit(void *data)
++{
++	struct aw87519 *pa = data;
++
++	cancel_delayed_work_sync(&pa->limit);
++	mutex_lock(&pa->lock);
++	off_locked(pa);
++	mutex_unlock(&pa->lock);
++}
++
++/* No I2C transfer at probe: the reset line goes (or stays) low. */
++static int aw87519_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct aw87519 *pa;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
++		return -EOPNOTSUPP;
++	pa = devm_kzalloc(dev, sizeof(*pa), GFP_KERNEL);
++	if (!pa)
++		return -ENOMEM;
++	pa->client = client;
++	mutex_init(&pa->lock);
++	INIT_DELAYED_WORK(&pa->limit, limit_work);
++	pa->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(pa->reset))
++		return dev_err_probe(dev, PTR_ERR(pa->reset), "reset line\n");
++	usleep_range(2000, 2500);
++	if (!line_low(pa))
++		return dev_err_probe(dev, -EIO, "reset line not low\n");
++	i2c_set_clientdata(client, pa);
++	dev_info(dev, "AW87519 speaker PA held in reset, line low\n");
++	return devm_add_action_or_reset(dev, cancel_limit, pa);
++}
++
++static const struct of_device_id aw87519_match[] = {
++	{ .compatible = "jingpad,aw87519" }, {}
++};
++
++static struct i2c_driver jingpad_aw87519_driver = {
++	.driver = {
++		.name = "jingpad-aw87519",
++		.of_match_table = aw87519_match,
++		.dev_groups = aw87519_groups,
++		.suppress_bind_attrs = true,
++	},
++	.probe = aw87519_probe,
++};
++module_i2c_driver(jingpad_aw87519_driver);
++MODULE_DESCRIPTION("JingPad A1 AW87519 speaker PA, reset unless enabled");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/sprd/roc1-daily.h b/sound/soc/sprd/roc1-daily.h
+new file mode 100644
+--- /dev/null
++++ b/sound/soc/sprd/roc1-daily.h
+@@ -0,0 +1,55 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef ROC1_DAILY_H
++#define ROC1_DAILY_H
++/* The audio card (README.md in this directory): the Stage B
++ * playback link and the stage mic capture link on one card, the DSP cold
++ * start at probe, and the two AW87519 speaker PAs. One stream at a time.
++ */
++#include <linux/types.h>
++
++struct device;
++struct dma_chan;
++
++/* Playback PCM (roc1-daily-pcm.c): zero samples from user space only; the
++ * one sound it can make is the fixed in-kernel tone below.
++ */
++int roc1_daily_pcm_register(struct device *dev, struct dma_chan *left, struct dma_chan *right);
++/* Lane 0 (left) or 1 (right) for the next stream, -1 for none. Only while
++ * no stream is open; the PCM latches it at START and clears it at close.
++ */
++int roc1_daily_pcm_set_tone(struct device *dev, int lane);
++/* Closed, stopped, nothing pinned, both rings zeroed and read back zero. */
++bool roc1_daily_pcm_idle(struct device *dev);
++
++/* Capture PCM (roc1-daily-mic-pcm.c): at most ROC1_MIC_FRAMES per open. */
++int roc1_daily_mic_pcm_register(struct device *dev, struct dma_chan *left, struct dma_chan *right);
++bool roc1_daily_mic_pcm_idle(struct device *dev);
++
++/* The fixed tone (Stage C entry gate 3): 1 kHz at amplitude 328 (-40 dBFS),
++ * 200 ms with 10 ms linear ramps from and to zero, starting 100 ms after
++ * START, on one lane; the other lane stays zero. Compile-time constants.
++ */
++#define ROC1_TONE_PERIOD_FRAMES	48	/* 1 kHz at 48 kHz */
++#define ROC1_TONE_PEAK		328
++#define ROC1_TONE_FRAMES	9600	/* 200 ms */
++#define ROC1_TONE_RAMP		480	/* 10 ms */
++#define ROC1_TONE_START		4800	/* 100 ms after START */
++
++/* The SC2730 playback component (stage-b/roc1-sc2730-codec.c with
++ * daily-files.patch): false requests the DAC soft mute as Stage B does;
++ * true writes the vendor digital open value (DAC_MUTE_EN clear) for a tone
++ * stream. Only while no stream is open.
++ */
++void roc1_sc2730_set_unmute(struct device *dev, bool unmute);
++
++/* AW87519 speaker PA (jingpad-aw87519.c, built in). Reset (physical low) unless
++ * enabled; enable releases reset, reads the chip ID and writes the vendor
++ * rcv scene; disable writes the vendor off scene and asserts reset.
++ */
++int jingpad_aw87519_enable(struct device *dev);
++int jingpad_aw87519_disable(struct device *dev);
++/* The reset line reads physically low and the driver holds it asserted. */
++bool jingpad_aw87519_in_reset(struct device *dev);
++
++#define ROC1_DAILY_CARD		"JingPadDaily"
++#endif

@@ -1,0 +1,5 @@
+
+/* variants/sleep: the same hardware. The name shows which kernel runs. */
+/ {
+	model = "JingLing JingPad A1 (sleep variant)";
+};

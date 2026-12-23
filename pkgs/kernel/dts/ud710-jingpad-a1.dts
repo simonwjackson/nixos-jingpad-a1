@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * JingLing JingPad A1, everything that has a driver. All of it ran on the tablet
+ * after a kexec from the vendor's kernel. Beyond the common part nothing here has
+ * run after a start from U-Boot (docs/hardware.md).
+ */
+#include "ud710-jingpad-a1-common.dtsi"
+
+/ {
+	/* The vendor's gpu_qos. */
+	gpu_qos: gpu-qos {
+		arqos-gpu0 = [06];
+		awqos-gpu0 = [06];
+		arqos-threshold-gpu0 = [0f];
+		awqos-threshold-gpu0 = [0f];
+		arqos-gpu1 = [06];
+		awqos-gpu1 = [06];
+		arqos-threshold-gpu1 = [0f];
+		awqos-threshold-gpu1 = [0f];
+	};
+
+	/*
+	 * The sensor hub: a session that the vendor's kernel started, in memory of
+	 * the application processor (not system RAM). After a start from U-Boot
+	 * there is none, so it is off. hardware.jingpad-a1.sensorHub turns it on.
+	 *
+	 * The hub gives the axes of Android, which reads +g on the axis that points
+	 * up. Linux wants the opposite sign for x and y.
+	 */
+	pm_sbuf: pm-sbuf@dc00 {
+		compatible = "jingpad,roc1-retained-pipe";
+		reg = <0 0xdc00 0 0x2000>;
+		sprd,smem-info = <0xdc00 0x2000bc00 0x2000>;
+		mboxes = <&pm_inbox 1>;
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+		status = "disabled";
+	};
+};
+
+&{/gpio-keys} {
+	switch-lid {
+		label = "Cover closed";
+		linux,input-type = <EV_SW>;
+		linux,code = <SW_LID>;
+		gpios = <&eic_async 21 GPIO_ACTIVE_LOW>;
+	};
+
+	switch-dock {
+		label = "Keyboard dock";
+		linux,input-type = <EV_SW>;
+		linux,code = <SW_DOCK>;
+		gpios = <&eic_async 31 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* Four banks of eight lines: the dock switch is line 31. */
+&eic_async { ngpios = <32>; };
+
+/*
+ * Touchscreen and pen: an Elan controller that speaks HID over I2C. It answers only
+ * while the panel has power, so modules/touch.nix binds it after the first picture.
+ * Its interrupt is low while it is off: without the mask in the GPIO controller
+ * that keeps one CPU busy for ever.
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	touchscreen@10 {
+		compatible = "elan,ekth6915";
+		reg = <0x10>;
+		interrupts-extended = <&ap_gpio 144 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&ap_gpio 145 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&ap_gpio {
+	jingpad,mask-elan-handoff;
+
+	/*
+	 * The reset lines of both speaker amplifiers, physically low. Nothing may
+	 * let go of them without a driver that limits the loudness.
+	 */
+	pa_reset_hog: pa-reset-hog {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_HIGH>, <115 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "ap01-speaker-reset";
+	};
+};
+
+&hw_i2c {
+	/* The charger, which Linux only reads. */
+	sc2703: pmic@4c {
+		compatible = "sprd,sc2703";
+		reg = <0x4c>;
+	};
+};
+
+&pmic_fgu {
+	power-supplies = <&sc2703>;
+};
+
+&sc2730_pmic {
+	regulators {
+		/* PCIe. */
+		gen1: dcdc-gen1 { regulator-always-on; };
+
+		/* The Wi-Fi and Bluetooth chip. */
+		dcxo: ldo-vddldo0 {
+			regulator-name = "vddldo0";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <3750000>;
+		};
+		pa: ldo-vddwifipa {
+			regulator-name = "vddwifipa";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <3750000>;
+		};
+
+		/* No voltage here: the hardware of the GPU sets it. */
+		vddgpu: dcdc-gpu {
+			regulator-name = "vddgpu";
+			regulator-always-on;
+		};
+	};
+};
+
+/*
+ * The driver powers the GPU domain around each register access. The clocks name one
+ * clock of each parent, so that this provider probes after them.
+ */
+&gpu_clk {
+	clocks = <&aon_clk CLK_AP_GPU>, <&g12_pll CLK_TWPLL_384M>,
+		 <&aonapb_gate CLK_GPU_EB>;
+	syscons = <&aon_apb_regs 0x0000 0x800>,		/* APB_EB0, GPU_EB */
+		  <&pmu_apb_regs 0x0030 0x2000000>;	/* PD_GPU_TOP_CFG0, FORCE_SHUTDOWN */
+	syscon-names = "enable", "power";
+	status = "okay";
+};
+
+&soc {
+	/* Only channel 1, only to send, to the sensor hub. Off with it. */
+	pm_inbox: mailbox@320a0000 {
+		compatible = "sprd,roc1-mailbox";
+		reg = <0 0x320a0000 0 0x8000>;
+		clocks = <&aonapb_gate CLK_MBOX_EB>;
+		clock-names = "enable";
+		#mbox-cells = <1>;
+		jingpad,retained-tx-only;
+		status = "disabled";
+	};
+
+	/* The Wi-Fi and Bluetooth chip (SC2355) is the only device on it. */
+	pcie@20c00000 {
+		compatible = "sprd,roc1-pcie2";
+		device_type = "pci";
+		reg = <0 0x20c00000 0 0x18000>, <0 0x20c18000 0 0x1000>,
+		      <3 0xffffe000 0 0x1000>;
+		reg-names = "dbi", "atu", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		bus-range = <0 1>;
+		ranges = <0x03000000 0 0x10000000 3 0xf8000000 0 0x7fee000>;
+		num-lanes = <1>;
+		interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "msi";
+		sprd,pmu = <&pmu_apb_regs>;
+		sprd,phy = <&anlg_phy_g13_regs>;
+		sprd,ipa = <&ipa_ahb_regs>;
+		analog-supply = <&gen1>;
+		dcxo18-supply = <&dcxo>;
+		avdd33-supply = <&pa>;
+		clocks = <&aon_clk CLK_AON_AUX0>, <&ext_32k>, <&aonapb_gate CLK_AUX0_EB>,
+			 <&ipa_gate CLK_IPA_PCIE2_EB>;
+		clock-names = "clk_32k", "source", "enable", "core";
+		enable-gpios = <&ap_gpio 77 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&ap_gpio 126 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * PowerVR GM9446. The driver is a module (pkgs/modules/pvrsrvkm) and reads
+	 * the clocks by their position. No dma-coherent: the GPU does not snoop.
+	 */
+	gpu: gpu@60000000 {
+		compatible = "sprd,rogue";
+		reg = <0 0x60000000 0 0x100000>;
+		interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
+		gpu-supply = <&vddgpu>;
+		clocks = <&aonapb_gate CLK_GPU_EB>,
+			 <&gpu_clk CLK_GPU_CORE_EB>, <&gpu_clk CLK_GPU_CORE>,
+			 <&gpu_clk CLK_GPU_MEM_EB>, <&gpu_clk CLK_GPU_MEM>,
+			 <&gpu_clk CLK_GPU_SYS_EB>,
+			 <&g12_pll CLK_TWPLL_384M>, <&g12_pll CLK_TWPLL_512M>,
+			 <&g12_pll CLK_LPLL_614M4>, <&g12_pll CLK_TWPLL_768M>,
+			 <&g12_pll CLK_GPLL>;
+		syscons = <&pmu_apb_regs 0x0030 0x2000000>,	/* PD_GPU_TOP_CFG0 FORCE_SHUTDOWN */
+			  <&pmu_apb_regs 0x0028 0x2000000>,	/* PD_GPU_RGX_DUST_CFG0 FORCE_SHUTDOWN */
+			  <&pmu_apb_regs 0x0028 0x1000000>,	/* PD_GPU_RGX_DUST_CFG0 AUTO_SHUTDOWN_EN */
+			  <&gpu_apb_regs 0x0034 0x1>,		/* CLK_GPU_DVFS CGM_GPU_DVFS_EN */
+			  <&gpu_apb_regs 0x0010 0x1ffff>,	/* GPU_MEMIF0_QOS QOS_SEL0 + 4 fields */
+			  <&gpu_apb_regs 0x0028 0x1ffff>,	/* GPU_MEMIF1_QOS QOS_SEL1 + 4 fields */
+			  <&gpu_dvfs_apb_regs 0x008c 0x7>,	/* GPU_DVFS_INDEX_CFG DVFS_INDEX */
+			  <&gpu_dvfs_apb_regs 0x0020 0x171>,	/* GPU_SW_DVFS_CTRL ACK|VOLTAGE_SW|REQ_SW */
+			  <&gpu_dvfs_apb_regs 0x003c 0x1>;	/* GPU_PROACTIVE_DVFS_CFG PROACTIVE_DVFS_SEL */
+		syscon-names = "top_force_shutdown",
+			       "rgx_dust_force_shutdown",
+			       "rgx_dust_auto_shutdown",
+			       "cgm_gpu_dvfs_en",
+			       "gpu0_qos",
+			       "gpu1_qos",
+			       "dvfs_index_cfg",
+			       "sw_dvfs_ctrl",
+			       "pdvfs_cfg";
+		sprd,dvfs-lists = <
+			/* kHz   uV      idx div */
+			384000  700000    6    1
+			512000  750000    7    1
+			614400  750000    8    1
+			768000  800000    9    1
+			800000  800000    10   1
+			>;
+		sprd,dvfs-default = <0>;
+		/* The same rows. The module stays at the first one unless told. */
+		operating-points = <
+			/* kHz   uV */
+			384000  700000
+			512000  750000
+			614400  750000
+			768000  800000
+			800000  800000
+			>;
+		sprd,qos = <&gpu_qos>;
+	};
+};

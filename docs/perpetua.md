@@ -93,7 +93,28 @@ and compares every value that they write to a register.
 
 | Check | Result |
 | --- | --- |
-@@RESULTS@@
+| `perpetua-tree` | 910 properties, 5 supplies, 0 problems |
+| `perpetua-handoff` | The handoff keeps all 12 reservations, the memory and the ramdisk. It refuses another board and another panel, and leaves the tree of kexec alone |
+| `perpetua-vm` | 10 starts: from U-Boot with either tree, kexec with either tree, a destroyed tree and an unknown one, and the ends restart, power off, panic, fed watchdog and hang |
+| `perpetua-registers` | 164 registers after a kexec and 190 from U-Boot with the panel lit: all end with the value that 7.3.6 gives them. One can differ, the address of a page that the kernel picks when it runs |
+| `perpetua-device` | Passes, with 191 accepted findings (below) |
+| `perpetua-images` | The rescue and the system fit the bootloader's rules |
+| `perpetua-kernel-needs` | The firewall and the modules that NixOS loads are there |
+| `perpetua-virtual-tablet` | Not finished yet |
+
+By hand, with files of the tablet that cannot be here: the handoff with the tree of the
+stock `recovery` after the real overlay, and with the tree of the running vendor system.
+The real overlay on our tree. Both images of `make-image.sh` against the stock ones,
+field by field. Both modules load in the virtual tablet, and `pvrsrvkm` finds its device.
+
+**Perpetua's own rules** (`devices/check`) have two complaints:
+
+- 191 findings about the device tree. Perpetua has no description (binding) of any block
+  of the UD710, and the names of the nodes are the ones that ran. They are in
+  `tests/perpetua/dt-schema.known`. Upstream would ask for about 50 descriptions first.
+- `max_level` of the panel is a module parameter, and Perpetua wants none that switches
+  hardware on. This one limits it. It stays, because the limit must be the same as in
+  7.3.6, and a person has to be able to change it while the system runs.
 
 ### The virtual tablet
 

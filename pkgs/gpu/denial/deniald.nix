@@ -1,5 +1,5 @@
-# Upstream's deniald with pkgs/gpu/denial's patch, for the virtual machine
-# test. Upstream's own Nix expression builds it. Takes most of an hour.
+# Upstream's deniald with our patch. Upstream's own Nix expression builds it. That takes
+# most of an hour.
 { callPackage }:
 let
   # Not fetchFromGitHub: its Nix expression is imported below, and that would
@@ -17,9 +17,9 @@ in
   version = "0.7.7";
   buildIdentity = "0.7.7";
 }).overrideAttrs
-  {
+  (old: {
     pname = "deniald";
-    patches = [ ../../pkgs/gpu/denial/two-scanout-buffers.patch ];
+    patches = [ ./two-scanout-buffers.patch ];
     patchFlags = [ "-p2" ]; # upstream builds below source/compositor
     cargoBuildFlags = [
       "--features"
@@ -29,4 +29,11 @@ in
     ];
     doCheck = false;
     postInstall = ''"$out/bin/deniald" --version'';
-  }
+    # Upstream names x86_64 only, and ships packages for arm64 too.
+    meta = old.meta // {
+      platforms = [
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+    };
+  })

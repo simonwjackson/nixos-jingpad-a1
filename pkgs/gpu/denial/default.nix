@@ -1,10 +1,9 @@
-# Denial for the virtual machine test: upstream's own x86_64 release programs
-# (compositor, Flutter engine and shell), patched for NixOS. Nothing here goes
-# on the tablet. Building the Flutter engine takes hours; these files do not.
+# Denial for the tablet and for the virtual machine test: upstream's own release programs
+# (Flutter engine, shell, apps), patched for NixOS, with a compositor from source that has
+# our patch. Building the Flutter engine takes hours; these files do not.
 #
-# Upstream's server keeps the last few releases only. When the URLs stop
-# working, take the next release: the files under compositor/kms and
-# compositor/src/bin/deniald/startup.rs are what this test is about.
+# Upstream's server keeps the last few releases only. When the URLs stop working, take the
+# next release for all of it, and look whether the patch still applies.
 {
   lib,
   stdenvNoCC,
@@ -26,25 +25,32 @@
   systemd,
   vulkan-loader,
   wayland,
-  # Another build of the same version's compositor.
+  # The compositor. null: upstream's binary.
   deniald ? null,
 }:
 let
   version = "0.7.7";
+  arch = stdenv.hostPlatform.parsed.cpu.name;
   fetch =
-    file: hash:
+    file: hashes:
     fetchurl {
-      url = "https://packages.denialwm.org/arch/x86_64/${file}-1-x86_64.pkg.tar.zst";
+      url = "https://packages.denialwm.org/arch/${arch}/${file}-1-${arch}.pkg.tar.zst";
       name = "${lib.replaceStrings [ "%3A" ] [ "-" ] file}.pkg.tar.zst";
-      inherit hash;
+      hash = hashes.${arch};
     };
 in
 stdenvNoCC.mkDerivation {
-  pname = "denial-release";
+  pname = "denial";
   inherit version;
   srcs = [
-    (fetch "denial-${version}" "sha256-k6XJAE2/LwhcI5zjrlGmRRDEzw7FeKiB7so3OTXh6Tg=")
-    (fetch "denial-flutter-engine-1%3A${version}" "sha256-BP8cVSqGAMUi02D0V/CyCV3Iw3OROl3AaCdk+wYKS8M=")
+    (fetch "denial-${version}" {
+      aarch64 = "sha256-nJyvOKXhV3JaTWVn2iTH5wJ1KdPkTfIwSCzt3xOspTk=";
+      x86_64 = "sha256-k6XJAE2/LwhcI5zjrlGmRRDEzw7FeKiB7so3OTXh6Tg=";
+    })
+    (fetch "denial-flutter-engine-1%3A${version}" {
+      aarch64 = "sha256-EFEXEQO5ViksHUE4fPo/B6COsjrfW5DrtsfDtUIbuKg=";
+      x86_64 = "sha256-BP8cVSqGAMUi02D0V/CyCV3Iw3OROl3AaCdk+wYKS8M=";
+    })
   ];
   nativeBuildInputs = [
     autoPatchelfHook
@@ -81,17 +87,19 @@ stdenvNoCC.mkDerivation {
     cp -a unpacked/usr/. $out/
     cp -a unpacked/etc $out/etc
     ${lib.optionalString (deniald != null) "install -m755 ${deniald}/bin/deniald $out/bin/deniald"}
-    # A user unit and D-Bus service per program; the test needs the target only.
     substituteInPlace $out/lib/systemd/user/*.service $out/share/dbus-1/services/*.service \
       --replace-fail /usr/bin $out/bin
     rm -r $out/lib/elogind $out/lib/systemd/system-sleep $out/lib/systemd/system
     runHook postInstall
   '';
   meta = {
-    description = "Denial ${version} release programs for tests";
+    description = "Denial ${version}: upstream's release, with a compositor for small display memory";
     homepage = "https://github.com/denialwm/denial";
     license = lib.licenses.gpl3Plus;
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "aarch64-linux"
+      "x86_64-linux"
+    ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
   };
 }

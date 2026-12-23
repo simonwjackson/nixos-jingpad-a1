@@ -24,6 +24,7 @@ in
 {
   gbm-contract = program "gbm-contract" ./gbm-contract.c "-lgbm -ldrm";
   kms-shot = program "kms-shot" ./kms-shot.c "-ldrm";
+  old-kernel = program "old-kernel" ./old-kernel.c "";
   limit-dumb = stdenv.mkDerivation {
     name = "limit-dumb";
     dontUnpack = true;

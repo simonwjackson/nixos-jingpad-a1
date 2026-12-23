@@ -12,10 +12,13 @@
 {
   pkgs,
   gbm-dumb ? pkgs.callPackage ../../pkgs/gpu/gbm-dumb { drivers = [ "vkms" ]; },
-  denial ? pkgs.callPackage ./denial-release.nix { },
+  denial ? pkgs.callPackage ../../pkgs/gpu/denial { },
   # Give the display this much memory, as the JingPad's 64 MiB, and look at
   # what happens when Denial builds its buffers anew. null: no limit.
   displayMiB ? null,
+  # Only the system calls of the vendor's 4.14 kernel. There the console has one of the
+  # three buffers that fit, so displayMiB = 24 goes with it: two buffers.
+  vendorKernel ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -37,7 +40,7 @@ let
         ) "export LD_PRELOAD=${tools.limit-dumb}/lib/limit-dumb.so LIMIT_DUMB_MIB=${toString displayMiB}"}
         export GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm
         export DENIAL_RENDER_DEVICE=/dev/dri/renderer GBM_ALWAYS_SOFTWARE=1
-        exec ${denial}/bin/denial-session --no-xwayland
+        exec ${lib.optionalString vendorKernel "${tools.old-kernel}/bin/old-kernel "}${denial}/bin/denial-session --no-xwayland
         ;;
       software)
         # One device and Mesa's own GBM. --software-rendering alone names a
@@ -83,9 +86,23 @@ let
         shoot("returned")
         machine.fail("journalctl -b --no-pager -o cat -t deniald | grep 'waiting for the display hardware'")
   '';
+  twoBuffers = ''
+    with subtest("the shell goes on with two buffers"):
+        assert "no room for the whole output pool" in journal
+        shown = set()
+        for _ in range(40):
+            shown.update(machine.succeed("grep -o 'fb=[0-9]*' /sys/kernel/debug/dri/vkms/state").split())
+        print("framebuffers on the display:", shown)
+        assert len(shown - {"fb=0"}) == 2, "the two buffers take turns"
+        machine.succeed("pgrep -x deniald")
+        machine.fail("journalctl -b --no-pager -o cat -t deniald | grep -e panicked -e 'ERROR deniald'")
+  '';
 in
 pkgs.testers.runNixOSTest {
-  name = "denial-dumb-buffers" + lib.optionalString (displayMiB != null) "-${toString displayMiB}M";
+  name =
+    "denial-dumb-buffers"
+    + lib.optionalString vendorKernel "-old-kernel"
+    + lib.optionalString (displayMiB != null) "-${toString displayMiB}M";
   nodes.machine = {
     boot.kernelModules = [
       "vkms"
@@ -171,9 +188,21 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Denial through the GBM backend"):
         journal = denial("split")
-        assert "now 3 buffers 35.9 MiB" in journal and "now 4 buffers" not in journal
+        ${
+          if vendorKernel then
+            ''assert "now 2 buffers 23.9 MiB" in journal and "now 3 buffers" not in journal''
+          else
+            ''assert "now 3 buffers 35.9 MiB" in journal and "now 4 buffers" not in journal''
+        }
         assert "scene imported output-local scanout directly" in journal
 
-    ${if displayMiB == null then programs else smallMemory}
+    ${
+      if vendorKernel then
+        twoBuffers
+      else if displayMiB == null then
+        programs
+      else
+        smallMemory
+    }
   '';
 }

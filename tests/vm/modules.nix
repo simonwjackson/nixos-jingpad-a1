@@ -9,8 +9,9 @@ let
     "drivers/net/usb/usbnet"
     "drivers/net/usb/cdc_ether"
     "drivers/net/usb/rndis_host"
-    "net/802/stp"
+    # In the order of their needs, for insmod.
     "net/llc/llc"
+    "net/802/stp"
     "net/bridge/bridge"
   ];
 in

@@ -1,0 +1,236 @@
+Subject: dmaengine: sprd: stop a channel for certain, report cyclic errors
+
+For the audio DMA of the UD710: the driver proves that a channel is quiet before its
+memory goes, and a cyclic transfer reports an error once.
+---
+ drivers/dma/sprd-dma.c | 110 +++++++++++++++++++++++++++++--------------------
+ 1 file changed, 65 insertions(+), 45 deletions(-)
+
+diff --git a/drivers/dma/sprd-dma.c b/drivers/dma/sprd-dma.c
+--- a/drivers/dma/sprd-dma.c
++++ b/drivers/dma/sprd-dma.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: GPL-2.0
+  */
+ 
++#include <linux/of_reserved_mem.h>
+ #include <linux/clk.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/dma/sprd-dma.h>
+@@ -317,7 +318,7 @@ static void sprd_dma_soft_request(struct sprd_dma_chn *schan)
+ 			    SPRD_DMA_REQ_EN);
+ }
+ 
+-static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
++static int sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
+ {
+ 	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
+ 	u32 pause, timeout = SPRD_DMA_PAUSE_CNT;
+@@ -334,24 +335,29 @@ static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
+ 			cpu_relax();
+ 		} while (--timeout > 0);
+ 
+-		if (!timeout)
++		if (!timeout) {
+ 			dev_warn(sdev->dma_dev.dev,
+ 				 "pause dma controller timeout\n");
++			return -ETIMEDOUT;
++		}
+ 	} else {
+ 		sprd_dma_chn_update(schan, SPRD_DMA_CHN_PAUSE,
+ 				    SPRD_DMA_PAUSE_EN, 0);
+ 	}
++	return 0;
+ }
+ 
+-static void sprd_dma_stop_and_disable(struct sprd_dma_chn *schan)
++static int sprd_dma_stop_and_disable(struct sprd_dma_chn *schan)
+ {
+ 	u32 cfg = readl(schan->chn_base + SPRD_DMA_CHN_CFG);
+ 
+ 	if (!(cfg & SPRD_DMA_CHN_EN))
+-		return;
++		return 0;
+ 
+-	sprd_dma_pause_resume(schan, true);
++	if (sprd_dma_pause_resume(schan, true))
++		return -ETIMEDOUT;
+ 	sprd_dma_disable_chn(schan);
++	return readl(schan->chn_base + SPRD_DMA_CHN_CFG) & SPRD_DMA_CHN_EN ? -EBUSY : 0;
+ }
+ 
+ static unsigned long sprd_dma_get_src_addr(struct sprd_dma_chn *schan)
+@@ -382,10 +388,10 @@ static enum sprd_dma_int_type sprd_dma_get_int_type(struct sprd_dma_chn *schan)
+ 	u32 intc_sts = readl(schan->chn_base + SPRD_DMA_CHN_INTC) &
+ 		       SPRD_DMA_CHN_INT_STS;
+ 
+-	switch (intc_sts) {
+-	case SPRD_DMA_CFGERR_INT_STS:
++	if (intc_sts & SPRD_DMA_CFGERR_INT_STS)
+ 		return SPRD_DMA_CFGERR_INT;
+ 
++	switch (intc_sts) {
+ 	case SPRD_DMA_LIST_INT_STS:
+ 		return SPRD_DMA_LIST_INT;
+ 
+@@ -543,13 +549,19 @@ static void sprd_dma_start(struct sprd_dma_chn *schan)
+ 		sprd_dma_soft_request(schan);
+ }
+ 
+-static void sprd_dma_stop(struct sprd_dma_chn *schan)
++static int sprd_dma_stop(struct sprd_dma_chn *schan)
+ {
+-	sprd_dma_stop_and_disable(schan);
++	int ret = sprd_dma_stop_and_disable(schan);
++
++	if (ret)
++		return ret;
+ 	sprd_dma_set_pending(schan, false);
+ 	sprd_dma_unset_uid(schan);
+ 	sprd_dma_clear_int(schan);
++	if (schan->cur_desc)
++		vchan_terminate_vdesc(&schan->cur_desc->vd);
+ 	schan->cur_desc = NULL;
++	return 0;
+ }
+ 
+ static bool sprd_dma_check_trans_done(enum sprd_dma_int_type int_type,
+@@ -595,6 +607,15 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
+ 		/* cyclic mode schedule callback */
+ 		cyclic = schan->linklist.phy_addr ? true : false;
+ 		if (cyclic == true) {
++			/* A fault can coincide with completion. Never count it as
++			 * a period. Latch failure until process-context terminate.
++			 */
++			if (sdesc->vd.tx_result.result != DMA_TRANS_NOERROR)
++				goto unlock;
++			if (int_type == SPRD_DMA_CFGERR_INT || int_type == SPRD_DMA_NO_INT) {
++				sdesc->vd.tx_result.result = DMA_TRANS_ABORTED;
++				sprd_dma_chn_update(schan, SPRD_DMA_CHN_INTC, SPRD_DMA_INT_MASK, 0);
++			}
+ 			vchan_cyclic_callback(&sdesc->vd);
+ 		} else {
+ 			/* Check if the dma request descriptor is done. */
+@@ -605,6 +626,7 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
+ 				sprd_dma_start(schan);
+ 			}
+ 		}
++unlock:
+ 		spin_unlock(&schan->vc.lock);
+ 	}
+ 
+@@ -616,23 +638,36 @@ static int sprd_dma_alloc_chan_resources(struct dma_chan *chan)
+ 	return pm_runtime_get_sync(chan->device->dev);
+ }
+ 
+-static void sprd_dma_free_chan_resources(struct dma_chan *chan)
++static int sprd_dma_terminate_all(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
++	struct virt_dma_chan *vc = &schan->vc;
+ 	unsigned long flags;
++	int ret;
+ 
+-	spin_lock_irqsave(&schan->vc.lock, flags);
+-	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
+-
+-	sprd_dma_stop(schan);
+-	spin_unlock_irqrestore(&schan->vc.lock, flags);
++	spin_lock_irqsave(&vc->lock, flags);
++	ret = sprd_dma_stop(schan);
++	if (!ret) {
++		list_splice_tail_init(&vc->desc_allocated, &vc->desc_terminated);
++		list_splice_tail_init(&vc->desc_submitted, &vc->desc_terminated);
++		list_splice_tail_init(&vc->desc_issued, &vc->desc_terminated);
++		list_splice_tail_init(&vc->desc_completed, &vc->desc_terminated);
++	}
++	spin_unlock_irqrestore(&vc->lock, flags);
++	return ret;
++}
+ 
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
++static void sprd_dma_synchronize(struct dma_chan *chan)
++{
++	vchan_synchronize(&to_sprd_dma_chan(chan)->vc);
++}
+ 
+-	vchan_free_chan_resources(&schan->vc);
++static void sprd_dma_free_chan_resources(struct dma_chan *chan)
++{
++	if (sprd_dma_terminate_all(chan))
++		return;
++	sprd_dma_synchronize(chan);
++	vchan_free_chan_resources(&to_sprd_dma_chan(chan)->vc);
+ 	pm_runtime_put(chan->device->dev);
+ }
+ 
+@@ -1028,12 +1063,13 @@ static int sprd_dma_pause(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+ 	unsigned long flags;
++	int ret;
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+-	sprd_dma_pause_resume(schan, true);
++	ret = sprd_dma_pause_resume(schan, true);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int sprd_dma_resume(struct dma_chan *chan)
+@@ -1048,29 +1084,6 @@ static int sprd_dma_resume(struct dma_chan *chan)
+ 	return 0;
+ }
+ 
+-static int sprd_dma_terminate_all(struct dma_chan *chan)
+-{
+-	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
+-	unsigned long flags;
+-	LIST_HEAD(head);
+-
+-	spin_lock_irqsave(&schan->vc.lock, flags);
+-	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
+-
+-	sprd_dma_stop(schan);
+-
+-	vchan_get_all_descriptors(&schan->vc, &head);
+-	spin_unlock_irqrestore(&schan->vc.lock, flags);
+-
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
+-
+-	vchan_dma_desc_free_list(&schan->vc, &head);
+-	return 0;
+-}
+-
+ static void sprd_dma_free_desc(struct virt_dma_desc *vd)
+ {
+ 	struct sprd_dma_desc *sdesc = to_sprd_dma_desc(vd);
+@@ -1104,6 +1117,12 @@ static int sprd_dma_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	if (of_property_present(np, "memory-region")) {
++		ret = devm_of_reserved_mem_device_init(&pdev->dev);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret, "cannot attach DMA pool\n");
++	}
++
+ 	/* Parse new and deprecated dma-channels properties */
+ 	ret = device_property_read_u32(&pdev->dev, "dma-channels", &chn_count);
+ 	if (ret)
+@@ -1169,6 +1188,7 @@ static int sprd_dma_probe(struct platform_device *pdev)
+ 	sdev->dma_dev.device_config = sprd_dma_slave_config;
+ 	sdev->dma_dev.device_pause = sprd_dma_pause;
+ 	sdev->dma_dev.device_resume = sprd_dma_resume;
++	sdev->dma_dev.device_synchronize = sprd_dma_synchronize;
+ 	sdev->dma_dev.device_terminate_all = sprd_dma_terminate_all;
+ 
+ 	for (i = 0; i < chn_count; i++) {

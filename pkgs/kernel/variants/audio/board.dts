@@ -1,0 +1,121 @@
+
+/*
+ * variants/audio: one sound card with playback and capture, and both speaker
+ * amplifiers under a driver that keeps them in reset. The audio DSP starts only from
+ * the state that the vendor's kernel leaves, so this needs a kexec from it.
+ */
+/ {
+	model = "JingLing JingPad A1 (audio variant)";
+
+	daily-audio {
+		compatible = "jingpad,roc1-daily-audio";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		pmu = <&pmu_apb_regs>;
+		aon = <&aon_apb_regs>;
+		agcp-ahb = <&audcp_ahb_regs>;
+		pmic = <&sc2730_pmic>;
+		memory-region = <&{/reserved-memory/audiodsp@89000000}>,
+				<&{/reserved-memory/audio@87700000}>;
+		mboxes = <&pm_inbox 5>;
+		nvmem-cells = <&neg_cp_efuse>;
+		nvmem-cell-names = "neg_cp_efuse";
+		/* Left = the vendor's channel 0. Nobody has checked the sides. */
+		jingpad,speaker-pas = <&spk_pa0>, <&spk_pa1>;
+
+		daily_ahb_gate: audcpahb-gate {
+			compatible = "sprd,roc1-audcpahb-gate";
+			sprd,syscon = <&audcp_ahb_regs>; /* 0x335e0000 */
+			clocks = <&ext_26m>;
+			#clock-cells = <1>;
+		};
+
+		daily_dma: dma-controller@33580000 {
+			compatible = "sprd,sc9860-dma";
+			reg = <0 0x33580000 0 0x4000>;
+			interrupts = <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH>;
+			#dma-cells = <1>;
+			dma-channels = <32>;
+			clock-names = "enable", "ashb_eb";
+			clocks = <&daily_ahb_gate CLK_AUDCP_DMA_AP_EB>,
+				 <&daily_ahb_gate CLK_AUDCP_DMA_AP_ASHB_EB>;
+			memory-region = <&ap01_pool>;
+		};
+
+		daily_vbc: vbc@33480000 {
+			compatible = "jingpad,roc1-daily-vbc";
+			reg = <0 0x33480000 0 0x1000>;
+		};
+
+		vbc-capture {
+			compatible = "jingpad,roc1-daily-vbc-capture";
+			jingpad,regs = <&daily_vbc>;
+		};
+
+		/* The request lines of the vendor's sprd-fe-dai.c. */
+		pcm {
+			compatible = "jingpad,roc1-daily-pcm";
+			dmas = <&daily_dma 1>, <&daily_dma 2>;
+			dma-names = "normal_p_l", "normal_p_r";
+		};
+
+		pcm-capture {
+			compatible = "jingpad,roc1-daily-pcm-capture";
+			dmas = <&daily_dma 3>, <&daily_dma 4>;
+			dma-names = "normal_c_l", "normal_c_r";
+		};
+
+		daily_codec: codec@33750000 {
+			compatible = "jingpad,roc1-daily-codec";
+			reg = <0 0x33750000 0 0x1000>;
+		};
+
+		codec-capture {
+			compatible = "jingpad,roc1-daily-codec-capture";
+			jingpad,regs = <&daily_codec>;
+		};
+	};
+};
+
+/* Only the audio driver creates this clock, after the DSP allows access. */
+/delete-node/ &audcpahb_gate;
+/* The driver of the amplifiers owns the reset lines from the first second on. */
+/delete-node/ &pa_reset_hog;
+
+&{/reserved-memory} {
+	/delete-node/ audio@87400000;
+	ap01_pool: dma-pool@87400000 {
+		compatible = "shared-dma-pool";
+		reg = <0 0x87400000 0 0x300000>;
+		no-map;
+	};
+
+	audio@87700000 { reg = <0 0x87700000 0 0x100000>; no-map; };
+};
+
+&i2c4 {
+	status = "okay";
+
+	spk_pa0: amplifier@58 {
+		compatible = "jingpad,aw87519";
+		reg = <0x58>;
+		reset-gpios = <&ap_gpio 11 GPIO_ACTIVE_LOW>;
+	};
+
+	spk_pa1: amplifier@5b {
+		compatible = "jingpad,aw87519";
+		reg = <0x5b>;
+		reset-gpios = <&ap_gpio 115 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* One more channel, the audio DSP, also receives. */
+&pm_inbox {
+	reg = <0 0x320a0000 0 0x8000>, <0 0x320a8000 0 0x8000>;
+	interrupts = <GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "inbox", "outbox";
+	jingpad,rx-core = <5>;
+	status = "okay";
+};

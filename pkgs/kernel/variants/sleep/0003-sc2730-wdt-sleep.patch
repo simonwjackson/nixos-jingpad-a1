@@ -1,0 +1,77 @@
+Subject: watchdog: sc2730: keep running through system sleep
+
+Only for the test levels of /sys/power/pm_test. Nobody has put the tablet to sleep
+with this kernel.
+---
+ drivers/watchdog/sc2730_wdt.c | 50 ++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/watchdog/sc2730_wdt.c b/drivers/watchdog/sc2730_wdt.c
+--- a/drivers/watchdog/sc2730_wdt.c
++++ b/drivers/watchdog/sc2730_wdt.c
+@@ -242,27 +242,53 @@ static int sc2730_wdt_probe(struct platform_device *pdev)
+ 	return devm_watchdog_register_device(dev, &wdt->wdd);
+ }
+ 
+-/* As sprd_wdt: no reset while the system sleeps, a fresh period on resume. */
+-static int sc2730_wdt_suspend(struct device *dev)
++/*
++ * Sleep variant (docs/kernel.md, "The three variants"): the timer
++ * keeps running through system sleep, as on the vendor kernel, where no
++ * code touches the PMIC watchdog. Each phase (suspend, suspend_late,
++ * resume_early, resume) loads a full period, so that a driver that hangs
++ * anywhere in the suspend or resume path, or a pm_test level that never
++ * returns, ends in a PMIC reset with mode normal at most one period after
++ * the last phase that ran. The normal driver stops the timer instead (as
++ * sprd_wdt). A real sleep longer than the period resets the tablet.
++ */
++static int sc2730_wdt_sleep_ping(struct device *dev, const char *phase)
+ {
+ 	struct sc2730_wdt *wdt = dev_get_drvdata(dev);
++	int ret;
+ 
+-	if (watchdog_active(&wdt->wdd))
+-		return sc2730_wdt_stop(&wdt->wdd);
+-	return 0;
++	if (!watchdog_active(&wdt->wdd) && !watchdog_hw_running(&wdt->wdd))
++		return 0;
++	ret = sc2730_wdt_start(&wdt->wdd);
++	dev_info(dev, "%s: kept running, %u s loaded: %d\n", phase,
++		 wdt->wdd.timeout, ret);
++	return ret;
+ }
+ 
+-static int sc2730_wdt_resume(struct device *dev)
++static int sc2730_wdt_suspend(struct device *dev)
+ {
+-	struct sc2730_wdt *wdt = dev_get_drvdata(dev);
++	return sc2730_wdt_sleep_ping(dev, "suspend");
++}
+ 
+-	if (watchdog_active(&wdt->wdd))
+-		return sc2730_wdt_start(&wdt->wdd);
+-	return 0;
++static int sc2730_wdt_suspend_late(struct device *dev)
++{
++	return sc2730_wdt_sleep_ping(dev, "suspend_late");
++}
++
++static int sc2730_wdt_resume_early(struct device *dev)
++{
++	return sc2730_wdt_sleep_ping(dev, "resume_early");
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(sc2730_wdt_pm_ops, sc2730_wdt_suspend,
+-				sc2730_wdt_resume);
++static int sc2730_wdt_resume(struct device *dev)
++{
++	return sc2730_wdt_sleep_ping(dev, "resume");
++}
++
++static const struct dev_pm_ops sc2730_wdt_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(sc2730_wdt_suspend, sc2730_wdt_resume)
++	LATE_SYSTEM_SLEEP_PM_OPS(sc2730_wdt_suspend_late, sc2730_wdt_resume_early)
++};
+ 
+ static const struct of_device_id sc2730_wdt_of_match[] = {
+ 	{ .compatible = "jingpad,sc2730-wdt" },

@@ -1,0 +1,415 @@
+Subject: power: supply: add a read-only monitor of the SC2703 charger
+
+The charger sits on an I2C controller that also changes the CPU voltage. The bus
+driver uses only the vendor's command window. The monitor reads whether power is
+connected, the charging state and the input limit.
+
+THIS IS NOT A CHARGER DRIVER. It never turns charging on or off and sets no
+current. Linux on this tablet does not control the charging.
+---
+ drivers/i2c/busses/Makefile              |   1 +
+ drivers/i2c/busses/i2c-roc1-hw-read.c    | 236 +++++++++++++++++++++++++++++++
+ drivers/power/supply/Kconfig             |   7 +
+ drivers/power/supply/Makefile            |   1 +
+ drivers/power/supply/sc2703-status.c     | 101 +++++++++++++
+ drivers/power/supply/sc27xx_fuel_gauge.c |   8 ++
+ 6 files changed, 354 insertions(+)
+
+diff --git a/drivers/i2c/busses/Makefile b/drivers/i2c/busses/Makefile
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -164,3 +164,4 @@ obj-$(CONFIG_I2C_FSI)		+= i2c-fsi.o
+ obj-$(CONFIG_I2C_VIRTIO)	+= i2c-virtio.o
+ 
+ ccflags-$(CONFIG_I2C_DEBUG_BUS) := -DDEBUG
++obj-$(CONFIG_CHARGER_SC2703_STATUS) += i2c-roc1-hw-read.o
+diff --git a/drivers/i2c/busses/i2c-roc1-hw-read.c b/drivers/i2c/busses/i2c-roc1-hw-read.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/i2c/busses/i2c-roc1-hw-read.c
+@@ -0,0 +1,236 @@
++// SPDX-License-Identifier: GPL-2.0
++/* ROC1 shared DVFS I2C controller. SMBus byte reads; on the display
++ * compatible also the two SC2703 display writes.
++ * Transfer format from UBports drivers/i2c/busses/i2c-sprd-hw.c.
++ *
++ * After a kexec the vendor driver has set the controller up. After a cold
++ * start U-Boot (i2c bus 6 = 0x32370000) has driven it as a plain FIFO
++ * master instead: I2C_CTL = (CTL & 0xfff00fbb) | 0x82002 | EN,
++ * with the read direction (CTL bit 3) set by each read, and it never writes
++ * HW_CTL, HW_CHNL_PRIL or the ARM channel registers. The first cold start
++ * read the SC2703 through ARM_RD_CMD but its 0x08 write did not switch the
++ * bias off. So the display compatible reads the controller at
++ * probe: the vendor configuration is left alone; U-Boot's FIFO levels in
++ * CTL bits 12-19 (0x82000) get the vendor's sprd_i2c_hw_enable() and
++ * sprd_i2c_hw_chnl_priority() writes, in the vendor order, read back;
++ * anything else is logged and left as found. The vendor match ignores CTL
++ * bit 0 (I2C_START): the tablet read ctl=0x107 after the vendor kernel, all else
++ * the vendor value; the vendor driver writes CTL = 0x106 and never START
++ * (what sets it is not known). The vendor values are for its
++ * 26 MHz default source (the live DT has no clocks for this node) at its
++ * clock-frequency of 400 kHz. Never reset the shared FIFO otherwise, and the
++ * charger-only compatible never writes the controller.
++ */
++#include <linux/clk.h>
++#include <linux/i2c.h>
++#include <linux/delay.h>
++#include <linux/of.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++
++#define I2C_CTL		0x000
++#define I2C_DVD_OPT	BIT(8)
++#define I2C_EN		BIT(2)
++#define I2C_INT_EN	BIT(1)
++#define I2C_START	BIT(0)
++#define I2C_STATUS	0x014
++#define I2C_RX_ACK	BIT(1) /* set on NACK */
++#define ADDR_DVD0	0x020
++#define ADDR_DVD1	0x024
++#define ADDR_STA0_DVD	0x028
++#define ADDR_RST	0x02c
++#define I2C_RST		BIT(0)
++#define HW_CTL		0x030
++#define HW_CHNL_PRIL	0x034
++#define HW_CHNL_PRIH	0x038
++#define CHNL_EN0	0x060
++#define CHNL_EN1	0x064
++#define ARM_CMD_WR	0x134
++#define ARM_DAT_WR	0x138
++#define ARM_RD_CMD	0x13c
++#define ARM_RD_DATA	0x140
++#define ARM_DEBUG0	0x144
++#define ARM_DEBUG1	0x148
++#define CHNL_PENDING	BIT(6)
++#define READ_BUSY	BIT(31)
++
++/* Vendor sprd_i2c_hw_enable() at 26 MHz and 400 kHz: prescale 15, SCL
++ * high 12 and low 18 (DVD0), start hold 15 (STA0_DVD); HW_CTL_VALUE and
++ * PRIL_HIGH_APB.
++ */
++#define VENDOR_CTL	(I2C_DVD_OPT | I2C_EN | I2C_INT_EN)
++#define VENDOR_DVD0	((12 << 16) | 18)
++#define VENDOR_DVD1	0
++#define VENDOR_STA0	15
++#define VENDOR_HW_CTL	0x30
++#define VENDOR_PRIL	0x64
++/* U-Boot's FIFO levels in CTL (0x9f038e74: orr 0x82002). */
++#define UBOOT_FIFO_MASK	GENMASK(19, 12)
++#define UBOOT_FIFO	0x82000
++
++/* The display compatible is separate: charger-only DTs stay read-only. */
++static bool display_writes(struct i2c_adapter *adap)
++{
++	return of_device_is_compatible(adap->dev.of_node, "jingling,jingpad-display-i2c");
++}
++
++static s32 roc1_xfer(struct i2c_adapter *adap, u16 addr, unsigned short flags,
++		     char rw, u8 cmd, int size, union i2c_smbus_data *data)
++{
++	void __iomem *base = i2c_get_adapdata(adap);
++	u32 value;
++	int ret;
++
++	if (size != I2C_SMBUS_BYTE_DATA || flags)
++		return -EOPNOTSUPP;
++	if (rw == I2C_SMBUS_WRITE && (!display_writes(adap) || addr != 0x4b ||
++				     (cmd != 0x08 && cmd != 0x0a)))
++		return -EOPNOTSUPP;
++	if (!(readl(base + I2C_CTL) & I2C_EN))
++		return -EHOSTDOWN;
++	if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++		return -ENXIO;
++
++	if (rw == I2C_SMBUS_WRITE) {
++		/* Vendor ARM_CMD_WR, ARM_DAT_WR, 400 kHz settle and ARM_DEBUG1. */
++		writel((addr << 10) | (cmd << 2), base + ARM_CMD_WR);
++		writel(data->byte, base + ARM_DAT_WR);
++		usleep_range(1000, 1050);
++		dev_info(&adap->dev, "write %02x:%02x=%02x ctl=%08x status=%08x debug1=%08x\n",
++			 addr, cmd, data->byte, readl(base + I2C_CTL),
++			 readl(base + I2C_STATUS), readl(base + ARM_DEBUG1));
++		if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++			return -ENXIO;
++		if (readl(base + ARM_DEBUG1) & CHNL_PENDING)
++			return -EBUSY;
++		return 0;
++	}
++	writel((addr << 10) | (cmd << 2), base + ARM_RD_CMD);
++	ret = readl_poll_timeout(base + ARM_RD_DATA, value,
++				 !(value & READ_BUSY), 20, 1000);
++	if (ret)
++		return ret;
++	if (readl(base + I2C_STATUS) & I2C_RX_ACK)
++		return -ENXIO;
++	data->byte = value;
++	return 0;
++}
++
++static u32 roc1_funcs(struct i2c_adapter *adap)
++{
++	return display_writes(adap) ? I2C_FUNC_SMBUS_BYTE_DATA : I2C_FUNC_SMBUS_READ_BYTE_DATA;
++}
++
++static const struct i2c_algorithm roc1_algo = {
++	.smbus_xfer = roc1_xfer,
++	.functionality = roc1_funcs,
++};
++
++static void roc1_log(struct device *dev, void __iomem *base, const char *when)
++{
++	dev_info(dev, "%s: ctl=%08x status=%08x dvd0=%08x dvd1=%08x sta0=%08x hw_ctl=%08x pril=%08x prih=%08x chnl_en0=%08x chnl_en1=%08x debug0=%08x debug1=%08x\n",
++		 when, readl(base + I2C_CTL), readl(base + I2C_STATUS),
++		 readl(base + ADDR_DVD0), readl(base + ADDR_DVD1),
++		 readl(base + ADDR_STA0_DVD), readl(base + HW_CTL),
++		 readl(base + HW_CHNL_PRIL), readl(base + HW_CHNL_PRIH),
++		 readl(base + CHNL_EN0), readl(base + CHNL_EN1),
++		 readl(base + ARM_DEBUG0), readl(base + ARM_DEBUG1));
++}
++
++static bool roc1_vendor_state(void __iomem *base)
++{
++	return (readl(base + I2C_CTL) & ~I2C_START) == VENDOR_CTL &&
++	       readl(base + ADDR_DVD0) == VENDOR_DVD0 &&
++	       readl(base + ADDR_DVD1) == VENDOR_DVD1 &&
++	       readl(base + ADDR_STA0_DVD) == VENDOR_STA0 &&
++	       readl(base + HW_CTL) == VENDOR_HW_CTL &&
++	       readl(base + HW_CHNL_PRIL) == VENDOR_PRIL;
++}
++
++/* The vendor probe's writes, in its order: sprd_i2c_hw_clear_ack(), CTL =
++ * DVD_OPT, sprd_i2c_hw_set_clk(), CTL |= EN | INT_EN, HW_CTL, then
++ * sprd_i2c_hw_chnl_priority(). Each register is then read back.
++ */
++static int roc1_vendor_setup(struct device *dev, void __iomem *base)
++{
++	u32 status = readl(base + I2C_STATUS);
++
++	if (status & I2C_RX_ACK) {
++		writel(I2C_RST, base + ADDR_RST);
++		writel(status & ~I2C_RX_ACK, base + I2C_STATUS);
++	}
++	writel(I2C_DVD_OPT, base + I2C_CTL);
++	writel(VENDOR_DVD0, base + ADDR_DVD0);
++	writel(VENDOR_DVD1, base + ADDR_DVD1);
++	writel(VENDOR_STA0, base + ADDR_STA0_DVD);
++	writel(readl(base + I2C_CTL) | I2C_EN | I2C_INT_EN, base + I2C_CTL);
++	writel(VENDOR_HW_CTL, base + HW_CTL);
++	writel(VENDOR_PRIL, base + HW_CHNL_PRIL);
++	roc1_log(dev, base, "controller after the vendor setup");
++	if (!roc1_vendor_state(base) || (readl(base + I2C_STATUS) & I2C_RX_ACK)) {
++		dev_err(dev, "controller: vendor setup not read back\n");
++		return -EIO;
++	}
++	dev_info(dev, "controller: vendor setup read back (was U-Boot's FIFO master)\n");
++	return 0;
++}
++
++static int roc1_display_controller(struct device *dev, void __iomem *base)
++{
++	roc1_log(dev, base, "controller at probe");
++	if (roc1_vendor_state(base)) {
++		dev_info(dev, "controller: vendor configuration (I2C_START=%d, not compared), left as found\n",
++			 !!(readl(base + I2C_CTL) & I2C_START));
++		return 0;
++	}
++	if ((readl(base + I2C_CTL) & UBOOT_FIFO_MASK) == UBOOT_FIFO)
++		return roc1_vendor_setup(dev, base);
++	dev_err(dev, "controller: neither the vendor nor U-Boot configuration, left as found\n");
++	return 0;
++}
++
++static int roc1_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct i2c_adapter *adap;
++	void __iomem *base;
++	struct clk *clk;
++
++	adap = devm_kzalloc(dev, sizeof(*adap), GFP_KERNEL);
++	if (!adap)
++		return -ENOMEM;
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++	clk = devm_clk_get_enabled(dev, "enable");
++	if (IS_ERR(clk))
++		return dev_err_probe(dev, PTR_ERR(clk), "AON I2C gate\n");
++	if (of_device_is_compatible(dev->of_node, "jingling,jingpad-display-i2c")) {
++		int ret = roc1_display_controller(dev, base);
++
++		if (ret)
++			return ret;
++	}
++
++	adap->owner = THIS_MODULE;
++	adap->algo = &roc1_algo;
++	adap->dev.parent = dev;
++	adap->dev.of_node = dev->of_node;
++	strscpy(adap->name, "ROC1 HW I2C (read only)", sizeof(adap->name));
++	i2c_set_adapdata(adap, base);
++	return devm_i2c_add_adapter(dev, adap);
++}
++
++static const struct of_device_id roc1_match[] = {
++	{ .compatible = "sprd,roc1-hw-i2c" },
++	{ .compatible = "jingling,jingpad-display-i2c" }, {}
++};
++MODULE_DEVICE_TABLE(of, roc1_match);
++
++static struct platform_driver roc1_driver = {
++	.probe = roc1_probe,
++	.driver = { .name = "roc1-hw-i2c-read", .of_match_table = roc1_match },
++};
++module_platform_driver(roc1_driver);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1036,6 +1036,13 @@ config CHARGER_CROS_CONTROL
+ 	  This driver can also be built as a module. If so, the module will be
+ 	  called cros_charge-control.
+ 
++config CHARGER_SC2703_STATUS
++	bool "JingPad read-only SC2703 monitor on ROC1 HW I2C"
++	depends on ARCH_SPRD && I2C=y && OF
++	help
++	  Read the primary charger's status after handoff from the vendor
++	  kernel. This does not configure charging or initialize a cold bus.
++
+ config CHARGER_SC2731
+ 	tristate "Spreadtrum SC2731 charger driver"
+ 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -135,3 +135,4 @@ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+ obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
+ obj-$(CONFIG_CHARGER_MAX77759)	+= max77759_charger.o
++obj-$(CONFIG_CHARGER_SC2703_STATUS) += sc2703-status.o
+diff --git a/drivers/power/supply/sc2703-status.c b/drivers/power/supply/sc2703-status.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/power/supply/sc2703-status.c
+@@ -0,0 +1,101 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Read-only primary charger monitor. Fields and current codes from UBports
++ * include/linux/mfd/sc2703_regs.h and drivers/power/supply/sc2703-charger.c.
++ */
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/power_supply.h>
++
++#define STATUS_A	0x00
++#define ADP_DET		BIT(0)
++#define STATUS_D	0x03
++#define CHG_STAT	GENMASK(2, 0)
++#define DCDC_CTRL_D	0x20
++#define IIN_LIM0	GENMASK(2, 0)
++
++static const int limit_ua[] = {
++	100000, 150000, 500000, 900000, 1500000, 2000000, 2500000, 3000000,
++};
++
++static const enum power_supply_property sc2703_props[] = {
++	POWER_SUPPLY_PROP_ONLINE, POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++};
++
++static int sc2703_get(struct power_supply *psy, enum power_supply_property prop,
++		      union power_supply_propval *val)
++{
++	struct i2c_client *client = power_supply_get_drvdata(psy);
++	int reg;
++
++	switch (prop) {
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		reg = i2c_smbus_read_byte_data(client, DCDC_CTRL_D);
++		if (reg < 0)
++			return reg;
++		val->intval = limit_ua[reg & IIN_LIM0];
++		return 0;
++	case POWER_SUPPLY_PROP_ONLINE:
++	case POWER_SUPPLY_PROP_STATUS:
++		reg = i2c_smbus_read_byte_data(client, STATUS_A);
++		if (reg < 0)
++			return reg;
++		if (prop == POWER_SUPPLY_PROP_ONLINE) {
++			val->intval = !!(reg & ADP_DET);
++			return 0;
++		}
++		if (!(reg & ADP_DET)) {
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++			return 0;
++		}
++		reg = i2c_smbus_read_byte_data(client, STATUS_D);
++		if (reg < 0)
++			return reg;
++		switch (reg & CHG_STAT) {
++		case 1 ... 4: /* precharge, CC, CV, top-off */
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++			break;
++		case 5:
++			val->intval = POWER_SUPPLY_STATUS_FULL;
++			break;
++		default: /* DC/DC off or fault */
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		}
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct power_supply_desc sc2703_desc = {
++	.name = "sc2703_charger",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.properties = sc2703_props,
++	.num_properties = ARRAY_SIZE(sc2703_props),
++	.get_property = sc2703_get,
++};
++
++static int sc2703_probe(struct i2c_client *client)
++{
++	struct power_supply_config cfg = {
++		.drv_data = client, .fwnode = dev_fwnode(&client->dev),
++	};
++	struct power_supply *psy;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_READ_BYTE_DATA))
++		return -EOPNOTSUPP;
++	psy = devm_power_supply_register(&client->dev, &sc2703_desc, &cfg);
++	return PTR_ERR_OR_ZERO(psy);
++}
++
++static const struct of_device_id sc2703_match[] = {
++	{ .compatible = "sprd,sc2703" }, {}
++};
++MODULE_DEVICE_TABLE(of, sc2703_match);
++
++static struct i2c_driver sc2703_driver = {
++	.probe = sc2703_probe,
++	.driver = { .name = "sc2703-status", .of_match_table = sc2703_match },
++};
++module_i2c_driver(sc2703_driver);
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/sc27xx_fuel_gauge.c b/drivers/power/supply/sc27xx_fuel_gauge.c
+--- a/drivers/power/supply/sc27xx_fuel_gauge.c
++++ b/drivers/power/supply/sc27xx_fuel_gauge.c
+@@ -571,6 +571,14 @@ static int sc27xx_fgu_get_status(struct sc27xx_fgu_data *data, int *status)
+ 	struct power_supply *psy;
+ 	int i, ret = -EINVAL;
+ 
++	if (device_property_present(data->dev, "power-supplies")) {
++		ret = power_supply_get_property_from_supplier(data->battery,
++					POWER_SUPPLY_PROP_STATUS, &val);
++		if (!ret)
++			*status = val.intval;
++		return ret;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(sc27xx_charger_supply_name); i++) {
+ 		psy = power_supply_get_by_name(sc27xx_charger_supply_name[i]);
+ 		if (!psy)

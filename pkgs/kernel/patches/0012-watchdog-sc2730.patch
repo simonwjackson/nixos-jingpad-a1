@@ -1,0 +1,336 @@
+Subject: watchdog: add the SC2730 PMIC watchdog
+
+It takes over the timer that jp.bomb= started, without a stop, so systemd can feed
+it (RuntimeWatchdogSec). When the feeding ends, the PMIC resets the tablet.
+---
+ drivers/mfd/sprd-sc27xx-spi.c |   2 +
+ drivers/watchdog/Kconfig      |   9 ++
+ drivers/watchdog/Makefile     |   1 +
+ drivers/watchdog/sc2730_wdt.c | 284 ++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 296 insertions(+)
+
+diff --git a/drivers/mfd/sprd-sc27xx-spi.c b/drivers/mfd/sprd-sc27xx-spi.c
+--- a/drivers/mfd/sprd-sc27xx-spi.c
++++ b/drivers/mfd/sprd-sc27xx-spi.c
+@@ -64,6 +64,8 @@ static const struct mfd_cell sc2730_devices[] = {
+ 	MFD_CELL_NAME("sc2730-regulator"),
+ 	MFD_CELL_OF("sc2730-rtc", NULL, NULL, 0, 0, "sprd,sc2730-rtc"),
+ 	MFD_CELL_OF("sc2730-vibrator", NULL, NULL, 0, 0, "sprd,sc2730-vibrator"),
++	/* JingPad: drivers/watchdog/sc2730_wdt.c */
++	MFD_CELL_OF("sc2730-wdt", NULL, NULL, 0, 0, "jingpad,sc2730-wdt"),
+ };
+ 
+ static const struct mfd_cell sc2731_devices[] = {
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -2393,3 +2393,12 @@ config GUNYAH_WATCHDOG
+ 	  module will be called gunyah_wdt.
+ 
+ endif # WATCHDOG
++
++config SC2730_WATCHDOG
++	bool "SC2730 PMIC watchdog"
++	depends on WATCHDOG && MFD_SC27XX_PMIC
++	select WATCHDOG_CORE
++	help
++	  The watchdog in the Unisoc SC2730 PMIC. A timer that already runs
++	  at probe keeps running, and nothing feeds it until user space opens
++	  the device.
+diff --git a/drivers/watchdog/Makefile b/drivers/watchdog/Makefile
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -245,3 +245,4 @@ obj-$(CONFIG_RAVE_SP_WATCHDOG) += rave-sp-wdt.o
+ obj-$(CONFIG_STPMIC1_WATCHDOG) += stpmic1_wdt.o
+ obj-$(CONFIG_SL28CPLD_WATCHDOG) += sl28cpld_wdt.o
+ obj-$(CONFIG_ARCH_SPRD) += jingpad-bomb.o
++obj-$(CONFIG_SC2730_WATCHDOG) += sc2730_wdt.o
+diff --git a/drivers/watchdog/sc2730_wdt.c b/drivers/watchdog/sc2730_wdt.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/watchdog/sc2730_wdt.c
+@@ -0,0 +1,284 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * JingPad A1: the watchdog inside the SC2730 PMIC, for systemd
++ * (docs/boot-chain.md, "The time bomb and the watchdog").
++ *
++ * This is the timer that the "jp.bomb=" early arm (jingpad-bomb.c) and the
++ * jp-pmic tool start. This driver gives it to the watchdog framework, so
++ * that systemd (RuntimeWatchdogSec) feeds it through /dev/watchdog0 while
++ * the system is healthy. When the feeding stops, the PMIC resets the
++ * tablet and the bootloader starts `boot`.
++ *
++ * Hand-over: if the timer already runs at probe (the early arm), the driver
++ * does not stop or reload it. It reads the loaded period as its timeout and
++ * marks the timer running. The kernel configuration has
++ * WATCHDOG_HANDLE_BOOT_ENABLED off, so the kernel does not feed it either:
++ * the early deadline stands until user space opens the device, and the
++ * open loads the new timeout at once. There is no point where the timer
++ * stops.
++ *
++ * Every start and every ping sets the reset mode in RST_STATUS to normal
++ * (0x40). Never "watchdog" (0xf0), which the vendor ADI driver sets at
++ * probe: that mode sends the bootloader down its crash-dump path, which
++ * left the tablet silent once, until somebody held Power.
++ *
++ * Register sequence: the vendor 4.14 restart handler
++ * (drivers/spi/spi-sprd-adi.c, sprd_adi_restart_handler), as jp-pmic
++ * `bomb` uses it; that sequence reloaded this timer every 2 s in every
++ * test run on the tablet. A ping is the whole sequence, not the load
++ * registers alone, and every step writes even when the bits are already
++ * set (regmap_write_bits), so that only the measured sequence ever runs.
++ *
++ * Restart and power-off go through the ADI driver (sprd-adi-roc1-restart.patch),
++ * not here: they run with interrupts off, where the SPI regmap must not
++ * be used.
++ *
++ * Not for upstream in this form.
++ */
++#include <linux/bits.h>
++#include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/watchdog.h>
++
++/* PMIC global registers (the vendor SC2730_* values in spi-sprd-adi.c) */
++#define SC2730_MODULE_EN	0x1808
++#define SC2730_CLK_EN		0x1810
++#define SC2730_RST_STATUS	0x1bac
++#define BIT_WDG_EN		BIT(2)
++#define HWRST_STATUS_MASK	0xf0
++#define HWRST_STATUS_NORMAL	0x40
++
++/* Watchdog registers, from the node's reg (0x40) */
++#define REG_WDG_LOAD_LOW	0x0
++#define REG_WDG_LOAD_HIGH	0x4
++#define REG_WDG_CTRL		0x8
++#define REG_WDG_CNT_LOW		0x18
++#define REG_WDG_CNT_HIGH	0x1c
++#define REG_WDG_LOCK		0x20
++#define BIT_WDG_RUN		BIT(1)
++#define BIT_WDG_NEW		BIT(2)
++#define BIT_WDG_RST		BIT(3)
++#define WDG_UNLOCK_KEY		0xe551
++#define WDG_LOCK_KEY		((u16)~WDG_UNLOCK_KEY)
++#define WDG_TICKS_PER_SECOND	32768
++#define WDG_LOW_MASK		GENMASK(15, 0)
++
++#define SC2730_WDT_MIN_TIMEOUT	1
++#define SC2730_WDT_MAX_TIMEOUT	(U32_MAX / WDG_TICKS_PER_SECOND)
++#define SC2730_WDT_DEFAULT	60
++
++struct sc2730_wdt {
++	struct watchdog_device wdd;
++	struct regmap *regmap;
++	u32 base;
++};
++
++static struct sc2730_wdt *to_sc2730_wdt(struct watchdog_device *wdd)
++{
++	return container_of(wdd, struct sc2730_wdt, wdd);
++}
++
++static int sc2730_wdt_set_normal_mode(struct sc2730_wdt *wdt)
++{
++	return regmap_write_bits(wdt->regmap, SC2730_RST_STATUS,
++				  HWRST_STATUS_MASK, HWRST_STATUS_NORMAL);
++}
++
++/* Mode normal, clocks on, load the timeout, run with reset: jp-pmic bomb. */
++static int sc2730_wdt_load(struct sc2730_wdt *wdt, unsigned int timeout)
++{
++	u32 ticks = timeout * WDG_TICKS_PER_SECOND;
++	u32 ctrl = wdt->base + REG_WDG_CTRL;
++	int ret;
++
++	ret = sc2730_wdt_set_normal_mode(wdt);
++	ret = ret ?: regmap_write_bits(wdt->regmap, SC2730_MODULE_EN,
++					BIT_WDG_EN, BIT_WDG_EN);
++	ret = ret ?: regmap_write_bits(wdt->regmap, SC2730_CLK_EN,
++					BIT_WDG_EN, BIT_WDG_EN);
++	ret = ret ?: regmap_write(wdt->regmap, wdt->base + REG_WDG_LOCK,
++				  WDG_UNLOCK_KEY);
++	ret = ret ?: regmap_write_bits(wdt->regmap, ctrl, BIT_WDG_NEW,
++					BIT_WDG_NEW);
++	ret = ret ?: regmap_write(wdt->regmap, wdt->base + REG_WDG_LOAD_HIGH,
++				  ticks >> 16);
++	ret = ret ?: regmap_write(wdt->regmap, wdt->base + REG_WDG_LOAD_LOW,
++				  ticks & WDG_LOW_MASK);
++	ret = ret ?: regmap_write_bits(wdt->regmap, ctrl,
++					BIT_WDG_RUN | BIT_WDG_RST,
++					BIT_WDG_RUN | BIT_WDG_RST);
++	/* Lock again even after a failed step. */
++	if (regmap_write(wdt->regmap, wdt->base + REG_WDG_LOCK, WDG_LOCK_KEY))
++		ret = ret ?: -EIO;
++	return ret;
++}
++
++static int sc2730_wdt_start(struct watchdog_device *wdd)
++{
++	return sc2730_wdt_load(to_sc2730_wdt(wdd), wdd->timeout);
++}
++
++static int sc2730_wdt_stop(struct watchdog_device *wdd)
++{
++	struct sc2730_wdt *wdt = to_sc2730_wdt(wdd);
++	int ret;
++
++	ret = regmap_write(wdt->regmap, wdt->base + REG_WDG_LOCK,
++			   WDG_UNLOCK_KEY);
++	ret = ret ?: regmap_write_bits(wdt->regmap, wdt->base + REG_WDG_CTRL,
++					BIT_WDG_RUN | BIT_WDG_RST, 0);
++	if (regmap_write(wdt->regmap, wdt->base + REG_WDG_LOCK, WDG_LOCK_KEY))
++		ret = ret ?: -EIO;
++	return ret;
++}
++
++static int sc2730_wdt_set_timeout(struct watchdog_device *wdd,
++				  unsigned int timeout)
++{
++	wdd->timeout = timeout;
++	if (watchdog_active(wdd))
++		return sc2730_wdt_start(wdd);
++	return 0;
++}
++
++static unsigned int sc2730_wdt_get_timeleft(struct watchdog_device *wdd)
++{
++	struct sc2730_wdt *wdt = to_sc2730_wdt(wdd);
++	u32 high, low, again;
++
++	/* The counter runs down; read the high half twice for a torn read. */
++	if (regmap_read(wdt->regmap, wdt->base + REG_WDG_CNT_HIGH, &high) ||
++	    regmap_read(wdt->regmap, wdt->base + REG_WDG_CNT_LOW, &low) ||
++	    regmap_read(wdt->regmap, wdt->base + REG_WDG_CNT_HIGH, &again))
++		return 0;
++	if (again != high &&
++	    regmap_read(wdt->regmap, wdt->base + REG_WDG_CNT_LOW, &low))
++		return 0;
++	return (((again & WDG_LOW_MASK) << 16) | (low & WDG_LOW_MASK)) /
++	       WDG_TICKS_PER_SECOND;
++}
++
++static const struct watchdog_info sc2730_wdt_info = {
++	.options = WDIOF_SETTIMEOUT | WDIOF_MAGICCLOSE | WDIOF_KEEPALIVEPING,
++	.identity = "SC2730 PMIC watchdog",
++};
++
++static const struct watchdog_ops sc2730_wdt_ops = {
++	.owner = THIS_MODULE,
++	.start = sc2730_wdt_start,
++	.stop = sc2730_wdt_stop,
++	.ping = sc2730_wdt_start,
++	.set_timeout = sc2730_wdt_set_timeout,
++	.get_timeleft = sc2730_wdt_get_timeleft,
++};
++
++/*
++ * Take over a timer that already runs (the early arm): keep it running and
++ * its period as the timeout, and change nothing in it but the reset mode.
++ */
++static int sc2730_wdt_takeover(struct device *dev, struct sc2730_wdt *wdt)
++{
++	u32 ctrl, high, low, mode, seconds;
++	int ret;
++
++	ret = regmap_read(wdt->regmap, wdt->base + REG_WDG_CTRL, &ctrl);
++	if (ret)
++		return ret;
++	if (!(ctrl & BIT_WDG_RUN)) {
++		dev_info(dev, "stopped at probe (ctrl 0x%x)\n", ctrl);
++		return 0;
++	}
++	ret = regmap_read(wdt->regmap, wdt->base + REG_WDG_LOAD_HIGH, &high);
++	ret = ret ?: regmap_read(wdt->regmap, wdt->base + REG_WDG_LOAD_LOW, &low);
++	ret = ret ?: sc2730_wdt_set_normal_mode(wdt);
++	ret = ret ?: regmap_read(wdt->regmap, SC2730_RST_STATUS, &mode);
++	if (ret)
++		return ret;
++	seconds = (((high & WDG_LOW_MASK) << 16) | (low & WDG_LOW_MASK)) /
++		  WDG_TICKS_PER_SECOND;
++	wdt->wdd.timeout = clamp(seconds, wdt->wdd.min_timeout,
++				 wdt->wdd.max_timeout);
++	set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++	dev_info(dev, "running at probe: ctrl 0x%x, period %u s, mode 0x%02x; kept running\n",
++		 ctrl, seconds, mode & 0xff);
++	return 0;
++}
++
++static int sc2730_wdt_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sc2730_wdt *wdt;
++	int ret;
++
++	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
++	if (!wdt)
++		return -ENOMEM;
++	wdt->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!wdt->regmap)
++		return dev_err_probe(dev, -ENODEV, "no PMIC regmap\n");
++	ret = device_property_read_u32(dev, "reg", &wdt->base);
++	if (ret)
++		return dev_err_probe(dev, ret, "no reg\n");
++
++	wdt->wdd.info = &sc2730_wdt_info;
++	wdt->wdd.ops = &sc2730_wdt_ops;
++	wdt->wdd.parent = dev;
++	wdt->wdd.min_timeout = SC2730_WDT_MIN_TIMEOUT;
++	wdt->wdd.max_timeout = SC2730_WDT_MAX_TIMEOUT;
++	wdt->wdd.timeout = SC2730_WDT_DEFAULT;
++	watchdog_init_timeout(&wdt->wdd, 0, dev);
++	watchdog_set_nowayout(&wdt->wdd, WATCHDOG_NOWAYOUT);
++
++	ret = sc2730_wdt_takeover(dev, wdt);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read the PMIC watchdog\n");
++
++	platform_set_drvdata(pdev, wdt);
++	return devm_watchdog_register_device(dev, &wdt->wdd);
++}
++
++/* As sprd_wdt: no reset while the system sleeps, a fresh period on resume. */
++static int sc2730_wdt_suspend(struct device *dev)
++{
++	struct sc2730_wdt *wdt = dev_get_drvdata(dev);
++
++	if (watchdog_active(&wdt->wdd))
++		return sc2730_wdt_stop(&wdt->wdd);
++	return 0;
++}
++
++static int sc2730_wdt_resume(struct device *dev)
++{
++	struct sc2730_wdt *wdt = dev_get_drvdata(dev);
++
++	if (watchdog_active(&wdt->wdd))
++		return sc2730_wdt_start(&wdt->wdd);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sc2730_wdt_pm_ops, sc2730_wdt_suspend,
++				sc2730_wdt_resume);
++
++static const struct of_device_id sc2730_wdt_of_match[] = {
++	{ .compatible = "jingpad,sc2730-wdt" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc2730_wdt_of_match);
++
++static struct platform_driver sc2730_wdt_driver = {
++	.probe = sc2730_wdt_probe,
++	.driver = {
++		.name = "jingpad-sc2730-wdt",
++		.of_match_table = sc2730_wdt_of_match,
++		.pm = pm_sleep_ptr(&sc2730_wdt_pm_ops),
++	},
++};
++module_platform_driver(sc2730_wdt_driver);
++
++MODULE_DESCRIPTION("JingPad A1 SC2730 PMIC watchdog");
++MODULE_LICENSE("GPL");

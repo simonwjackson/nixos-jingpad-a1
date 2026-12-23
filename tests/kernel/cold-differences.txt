@@ -1,0 +1,13 @@
+# ud710-jingpad-a1-minimal.dtb against the tree that U-Boot started on the tablet
+# (reference/cold.dts). PATTERN | REASON (compare-dtb.py).
+
+/chosen:bootargs | pkgs/boot-image writes the command line into the finished file.
+/display-subsystem:memory-region | The display memory of the full tree, so that both trees have one layout.
+/reserved-memory/dma-pool@fb1c0000 | The same.
+/reserved-memory/fd-head@fb1c0000 | The same.
+/reserved-memory/framebuffer-tail@ff200000 | The same.
+/reserved-memory/scanout@fb200000 | The same. U-Boot's logo stays outside it, in writeback@ff3c0000.
+/soc/aon/spi@32100000/pmic@0/watchdog@40 | The PMIC watchdog has a driver now, which took over the running timer after a kexec.
+/soc/aon/watchdog@322f0000:status | Off, as in the full tree. After the start from U-Boot it was stopped.
+/soc/ap-apb/i2c@70600000:status | The bus of the touchscreen, which was off in that tree too.
+/soc/ap-apb/i2c@70600000/touchscreen@10 | The same.

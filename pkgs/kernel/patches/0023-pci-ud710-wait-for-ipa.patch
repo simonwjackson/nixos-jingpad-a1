@@ -1,0 +1,32 @@
+Subject: PCI: dwc: roc1: wait until the shared IPA domain is awake
+
+The vendor's kernel leaves the IPA domain awake, so after a kexec this check always
+passed. After a start from U-Boot nobody knows its state. The USB glue wakes the
+domain when it probes, which can be later. Try again instead of giving up.
+
+NOT TRIED ON THE TABLET: this path has never run.
+---
+ drivers/pci/controller/dwc/pcie-roc1.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-roc1.c b/drivers/pci/controller/dwc/pcie-roc1.c
+--- a/drivers/pci/controller/dwc/pcie-roc1.c
++++ b/drivers/pci/controller/dwc/pcie-roc1.c
+@@ -36,9 +36,14 @@ static int roc1_init(struct dw_pcie_rp *pp)
+ 	u32 v;
+ 	int ret;
+ 
+-	/* Read only always-on PMU until shared IPA is known powered. */
+-	if (regmap_read(r->pmu, 0x580, &v) || (v >> 24) ||
+-	    regmap_read(r->pmu, 0x3cc, &v) || !(v & BIT(1)) ||
++	/* Read only always-on PMU until shared IPA is known powered. The USB
++	 * glue wakes it (dwc3-roc1.c), and no order between the two is given.
++	 */
++	if (regmap_read(r->pmu, 0x580, &v))
++		return -EIO;
++	if (v >> 24)
++		return -EPROBE_DEFER;
++	if (regmap_read(r->pmu, 0x3cc, &v) || !(v & BIT(1)) ||
+ 	    regmap_read(r->ipa, 4, &v) || (v & BIT(8)))
+ 		return -EBUSY;
+ 	analog = devm_regulator_get_optional(dev, "analog");

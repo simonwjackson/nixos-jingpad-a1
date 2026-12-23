@@ -1,0 +1,9 @@
+# ud710-jingpad-a1.dtb against the tree that ran on the tablet after a kexec from the
+# vendor's kernel (reference/daily.dts). PATTERN | REASON (compare-dtb.py).
+
+/__symbols__ | U-Boot's overlay needs these eight labels. After a kexec there is no overlay.
+/jingpad-dtbo-sink | The targets of that overlay which nothing here uses.
+/reserved-memory/sysdump@85500000 | U-Boot puts the initramfs there. The tree of the one start from U-Boot has it out too.
+/pm-sbuf@dc00:status | The sensor hub has a session only after the vendor's kernel. hardware.jingpad-a1.sensorHub turns it on.
+/soc/mailbox@320a0000:status | Only the sensor hub uses it.
+/soc/ap-apb/i2c@70600000/touchscreen@10:status | No status means "okay".

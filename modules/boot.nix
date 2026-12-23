@@ -1,0 +1,136 @@
+# The kernel, the root filesystem and the boot image (../docs/boot-chain.md).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.hardware.jingpad-a1;
+  inherit (cfg) build;
+  image =
+    partition:
+    build.makeBootImage {
+      inherit partition;
+      inherit (config.boot) kernelParams;
+      deviceTreeStrings = cfg.boot.deviceTreeStrings;
+    };
+  writeBootImage = pkgs.writeShellApplication {
+    name = "jingpad-write-boot-image";
+    runtimeInputs = with pkgs; [
+      coreutils
+      diffutils
+      util-linux
+    ];
+    text = builtins.readFile ../device/write-boot-image.sh;
+  };
+in
+{
+  options.hardware.jingpad-a1.boot = {
+    partition = lib.mkOption {
+      type = lib.types.enum [
+        "recovery"
+        "boot"
+      ];
+      default = "recovery";
+      description = ''
+        The partition that this system starts from. Start with "recovery": then a normal
+        start is still Android, which is the way back when something fails. With "boot"
+        every start is NixOS and Android does not start any more. Nothing writes a
+        partition by itself: `jingpad-write-boot-image` does, when you call it.
+      '';
+    };
+    deviceTreeStrings = lib.mkOption {
+      type = lib.types.listOf (lib.types.listOf lib.types.str);
+      default = [ ];
+      internal = true;
+      description = "Texts to set in the device tree of the image: [ path property text ].";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    boot.kernelPackages = pkgs.linuxPackagesFor cfg.kernel.package;
+    # The kernel is cross-built on x86_64, and NixOS takes the file name from there.
+    system.boot.loader.kernelFile = lib.mkForce "Image";
+    boot.kernelParams = lib.mkBefore build.baseParams;
+    boot.consoleLogLevel = lib.mkDefault 7;
+    # The boot image has its own ramdisk, and the bootloader reads its own device tree.
+    boot.initrd.enable = false;
+    hardware.deviceTree.enable = lib.mkDefault false;
+
+    boot.loader.grub.enable = false;
+    boot.loader.systemd-boot.enable = false;
+    boot.loader.external = {
+      enable = true;
+      # A switch does not write a partition of the tablet. It says when one is needed.
+      installHook = pkgs.writeShellScript "jingpad-boot-hint" ''
+        image=$(${pkgs.coreutils}/bin/readlink -f "$1/jingpad-boot-image")
+        ${lib.getExe writeBootImage} --compare "$image" ${cfg.boot.partition} || true
+      '';
+    };
+    system.systemBuilderCommands = "ln -s ${image cfg.boot.partition} $out/jingpad-boot-image";
+    environment.systemPackages = [
+      writeBootImage
+      build.extents
+    ];
+    hardware.jingpad-a1.build = {
+      # The image for boot.partition.
+      bootImage = image cfg.boot.partition;
+      inherit writeBootImage;
+    };
+
+    # The ramdisk mounts it: a file on Android's userdata, through the device mapper
+    # (../docs/storage.md). NixOS only mounts it again with these options.
+    fileSystems."/" = {
+      device = "/dev/root";
+      fsType = "ext4";
+      options = [ "nodiscard" ];
+      # The ramdisk has checked it already.
+      noCheck = true;
+    };
+
+    # The ramdisk leaves a mark, and this takes it away when SSH answers. With the mark
+    # still there the next start stays in the rescue.
+    systemd.services.jingpad-started = {
+      description = "Tell the ramdisk that this start reached SSH";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "sshd.service"
+        "jingpad-usb.service"
+      ];
+      unitConfig.ConditionPathExists = "/var/lib/jingpad/start-attempt";
+      serviceConfig.Type = "oneshot";
+      script = "rm /var/lib/jingpad/start-attempt; sync";
+    };
+
+    # The first start tells Nix which store paths the image has.
+    systemd.services.jingpad-register = {
+      wantedBy = [ "sysinit.target" ];
+      before = [
+        "sysinit.target"
+        "nix-daemon.service"
+      ];
+      after = [ "local-fs.target" ];
+      unitConfig = {
+        ConditionPathExists = "/nix-path-registration";
+        DefaultDependencies = false;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = 300;
+      };
+      script = ''
+        ${config.nix.package}/bin/nix-store --load-db < /nix-path-registration
+        rm /nix-path-registration
+      '';
+    };
+
+    # Emergency mode is a prompt on a dark screen without a network. Go on.
+    systemd.enableEmergencyMode = lib.mkDefault false;
+    # After a reset the last seconds of the journal are what counts.
+    services.journald.settings.Journal = {
+      SyncIntervalSec = lib.mkDefault "10s";
+      SystemMaxUse = lib.mkDefault "500M";
+    };
+  };
+}

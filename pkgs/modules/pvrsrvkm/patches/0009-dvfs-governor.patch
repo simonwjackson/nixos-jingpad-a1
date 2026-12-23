@@ -1,0 +1,75 @@
+GPU devfreq governor as a module parameter.
+- InitDVFS() hard-coded simple_ondemand. With the firmware started and no
+  utilisation stats yet (total_time 0), simple_ondemand asks for the
+  highest OPP, so the glue (PVR_HW_DVFS) would write DVFS index 4 at the
+  first 50 ms poll.
+- dvfs_governor=userspace keeps the initial OPP (the lowest, 384 MHz,
+  DVFS index 0) until a write to set_freq. The default stays the vendor's
+  simple_ondemand. Any other value fails the probe.
+- Logs the governor, the initial frequency and the poll period.
+diff --git a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+index 408bcc7..b027659 100644
+--- a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
++++ b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+@@ -53,6 +53,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #endif
+ #include <linux/version.h>
+ #include <linux/device.h>
++#include <linux/moduleparam.h>
++#include <linux/string.h>
+ 
+ #include "power.h"
+ #include "pvrsrv.h"
+@@ -71,6 +73,17 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ static PVRSRV_DEVICE_NODE *gpsDeviceNode;
+ 
++/*
++ * The devfreq governor that InitDVFS() starts. The DDK named simple_ondemand
++ * only. That governor asks for the highest OPP at its first poll after the
++ * firmware starts, because the utilisation stats are still empty
++ * (total_time 0). "userspace" keeps the initial OPP, the lowest one, until
++ * a write to its set_freq file.
++ */
++static char pvr_dvfs_governor[16] = DEVFREQ_GOV_SIMPLE_ONDEMAND;
++module_param_string(dvfs_governor, pvr_dvfs_governor, sizeof(pvr_dvfs_governor), 0444);
++MODULE_PARM_DESC(dvfs_governor, "GPU devfreq governor: simple_ondemand (default) or userspace");
++
+ static IMG_INT32 devfreq_target(struct device *dev, long unsigned *requested_freq, IMG_UINT32 flags)
+ {
+ 	RGX_DATA		*psRGXData = (RGX_DATA*) gpsDeviceNode->psDevConfig->hDevData;
+@@ -405,6 +418,14 @@ PVRSRV_ERROR InitDVFS(PPVRSRV_DEVICE_NODE psDeviceNode)
+ 		return PVRSRV_ERROR_INIT_FAILURE;
+ 	}
+ 
++	if (strcmp(pvr_dvfs_governor, DEVFREQ_GOV_SIMPLE_ONDEMAND) &&
++	    strcmp(pvr_dvfs_governor, DEVFREQ_GOV_USERSPACE))
++	{
++		dev_err(psDev, "dvfs_governor=%s: want %s or %s\n", pvr_dvfs_governor,
++			DEVFREQ_GOV_SIMPLE_ONDEMAND, DEVFREQ_GOV_USERSPACE);
++		return PVRSRV_ERROR_INVALID_PARAMS;
++	}
++
+ 	gpsDeviceNode = psDeviceNode;
+ 	psDVFSDevice = &psDeviceNode->psDevConfig->sDVFS.sDVFSDevice;
+ 	psDVFSDeviceCfg = &psDeviceNode->psDevConfig->sDVFS.sDVFSDeviceCfg;
+@@ -476,15 +497,17 @@ PVRSRV_ERROR InitDVFS(PPVRSRV_DEVICE_NODE psDeviceNode)
+ 	psDVFSDevice->data.upthreshold = psDVFSGovernorCfg->ui32UpThreshold;
+ 	psDVFSDevice->data.downdifferential = psDVFSGovernorCfg->ui32DownDifferential;
+ 
++	dev_info(psDev, "devfreq governor %s, initial %lu Hz, poll %u ms\n",
++		 pvr_dvfs_governor, min_freq, psDVFSDeviceCfg->ui32PollMs);
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0))
+ 	psDVFSDevice->psDevFreq = devm_devfreq_add_device(psDev,
+ 													  &img_devfreq_dev_profile,
+-													  "simple_ondemand",
++													  pvr_dvfs_governor,
+ 													  &psDVFSDevice->data);
+ #else
+ 	psDVFSDevice->psDevFreq = devfreq_add_device(psDev,
+ 												 &img_devfreq_dev_profile,
+-												 "simple_ondemand",
++												 pvr_dvfs_governor,
+ 												 &psDVFSDevice->data);
+ #endif
+ 

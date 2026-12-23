@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The audio card (README.md in the directory above).
+obj-m := jingpad_audio.o
+jingpad_audio-y := roc1-daily.o roc1-daily-pcm.o roc1-daily-mic-pcm.o \
+	roc1-agdsp.o roc1-audio-ipc.o roc1-ap01.o roc1-ap01-dma.o \
+	roc1-mic-vbc.o roc1-sc2730-codec.o roc1-sc2730-adc.o
+# roc1-ap01.c includes sprd-pcm-dma.h from the kernel tree.
+ccflags-y := -I$(srctree)/sound/soc/sprd

@@ -1,0 +1,285 @@
+arm64 CPU cache maintenance through the streaming DMA API.
+A device node without an OS device (the DDK's host-memory node) uses a
+struct device that the module owns, made in PVRSRVCommonDriverInit()
+before PVRSRVDriverInit(). See the comment in osfunc_arm64.c and
+docs/kernel.md.
+diff --git a/rogue/driver/services/server/env/linux/linkage.h b/rogue/driver/services/server/env/linux/linkage.h
+index 27c1092..6082525 100644
+--- a/rogue/driver/services/server/env/linux/linkage.h
++++ b/rogue/driver/services/server/env/linux/linkage.h
+@@ -49,6 +49,17 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ PVRSRV_ERROR PVROSFuncInit(void);
+ void PVROSFuncDeInit(void);
+ 
++/* The device for CPU cache maintenance on a node without an OS device
++ * (osfunc_arm64.c). */
++#include <linux/version.h>
++#if defined(CONFIG_ARM64) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
++PVRSRV_ERROR OSCPUCacheHostMemDeviceInit(void);
++void OSCPUCacheHostMemDeviceDeInit(void);
++#else
++static inline PVRSRV_ERROR OSCPUCacheHostMemDeviceInit(void) { return PVRSRV_OK; }
++static inline void OSCPUCacheHostMemDeviceDeInit(void) { }
++#endif
++
+ int PVRDebugCreateDebugFSEntries(void);
+ void PVRDebugRemoveDebugFSEntries(void);
+ 
+diff --git a/rogue/driver/services/server/env/linux/module_common.c b/rogue/driver/services/server/env/linux/module_common.c
+index e60e06d..ab7bd7a 100644
+--- a/rogue/driver/services/server/env/linux/module_common.c
++++ b/rogue/driver/services/server/env/linux/module_common.c
+@@ -179,6 +179,12 @@ int PVRSRVCommonDriverInit(void)
+ 		return -ENOMEM;
+ 	}
+ 
++	/* Before PVRSRVDriverInit(): its host-memory allocations need it. */
++	if (OSCPUCacheHostMemDeviceInit() != PVRSRV_OK)
++	{
++		return -ENOMEM;
++	}
++
+ 	error = pvr_apphint_init();
+ 	if (error != 0)
+ 	{
+@@ -227,6 +233,8 @@ void PVRSRVCommonDriverDeinit(void)
+ 
+ 	pvr_apphint_deinit();
+ 
++	OSCPUCacheHostMemDeviceDeInit();
++
+ 	PVROSFuncDeInit();
+ 
+ #if defined(PVRSRV_ENABLE_PROCESS_STATS)
+diff --git a/rogue/driver/services/server/env/linux/osfunc_arm64.c b/rogue/driver/services/server/env/linux/osfunc_arm64.c
+index 8a4c29e..8a8cbe5 100644
+--- a/rogue/driver/services/server/env/linux/osfunc_arm64.c
++++ b/rogue/driver/services/server/env/linux/osfunc_arm64.c
+@@ -44,12 +44,17 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <linux/cpumask.h>
+ #include <linux/dma-mapping.h>
+ #include <asm/cacheflush.h>
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
++#include <linux/device.h>
++#include <linux/slab.h>
++#endif
+ 
+ #include "pvrsrv_error.h"
+ #include "img_types.h"
+ #include "img_defs.h"
+ #include "osfunc.h"
+ #include "pvr_debug.h"
++#include "linkage.h"
+ 
+ #if defined(CONFIG_OUTER_CACHE)
+   /* If you encounter a 64-bit ARM system with an outer cache, you'll need
+@@ -59,6 +64,200 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 	#error "CONFIG_OUTER_CACHE not supported on arm64."
+ #endif
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
++/*
++ * Linux 5.x+ cache maintenance (JingPad mainline port).
++ *
++ * The 4.14 code called get_dma_ops(dev)->sync_single_for_*() directly. On
++ * a current arm64 kernel a device without an IOMMU uses dma-direct, and
++ * get_dma_ops() returns NULL, so that call would oops. The streaming DMA
++ * API does the same maintenance through dma-direct:
++ *
++ *   dma_sync_single_for_device(DMA_TO_DEVICE)
++ *     -> arch_sync_dma_for_device() -> dcache_clean_poc   (clean)
++ *   dma_sync_single_for_cpu(DMA_FROM_DEVICE)
++ *     -> arch_sync_dma_for_cpu()    -> dcache_inval_poc   (invalidate)
++ *
++ * These are the same operations that 4.14's __dma_map_area/__dma_unmap_area
++ * did for the old dma_ops callbacks. They act on the linear-map alias of the
++ * physical range, so they need lowmem pages; PMRs here come from
++ * alloc_pages(), which on arm64 are always in the linear map.
++ *
++ * They only run if the GPU device is non-coherent (no "dma-coherent" in its
++ * DT node), which is the case on ROC1: the GPU does not snoop CPU caches.
++ *
++ * phys_to_dma() would call translate_phys_to_dma(), which the kernel does
++ * not export, so the physical address is passed as the DMA address. That is
++ * only right while the device has no dma-ranges translation; warn otherwise.
++ *
++ * A device node can have no OS device. The DDK's host-memory device node
++ * (physmem_hostmem.c, gsHostMemDevConfig) never sets pvOSDevice, and
++ * PVRSRVDriverInit() allocates the control TL stream on it before any GPU
++ * probes; the ROC1 SysDevDeInit() also clears the GPU's pvOSDevice. On 4.14,
++ * get_dma_ops(NULL) returned the arm64 dummy_dma_ops, whose sync callbacks
++ * are empty, so these operations did nothing for such a node. Here they use
++ * gpsHostMemCacheDevice instead: a struct device that the module owns, set
++ * up by device_initialize() and never registered. It has no IOMMU, no
++ * dma_ops, no dma-ranges and arm64's default non-coherent DMA, so the same
++ * dma-direct sync calls do the PoC clean and invalidate on the linear-map
++ * alias of the range. The arm64 dcache_*_poc helpers would need no device,
++ * but 7.3.6 does not export them to modules (only caches_clean_inval_pou,
++ * which stops at the point of unification and so misses a system cache).
++ */
++static struct device *gpsHostMemCacheDevice;
++
++static void HostMemCacheDeviceRelease(struct device *dev)
++{
++	kfree(dev);
++}
++
++PVRSRV_ERROR OSCPUCacheHostMemDeviceInit(void)
++{
++	struct device *dev;
++
++	PVR_ASSERT(gpsHostMemCacheDevice == NULL);
++
++	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
++	if (dev == NULL)
++	{
++		return PVRSRV_ERROR_OUT_OF_MEMORY;
++	}
++
++	device_initialize(dev);
++	dev->release = HostMemCacheDeviceRelease;
++	dev->coherent_dma_mask = DMA_BIT_MASK(64);
++	dev->dma_mask = &dev->coherent_dma_mask;
++	if (dev_set_name(dev, "pvrsrvkm-hostmem") != 0)
++	{
++		put_device(dev);
++		return PVRSRV_ERROR_OUT_OF_MEMORY;
++	}
++
++	/* A coherent default would make every sync a no-op: refuse to load. */
++	if (!dma_dev_need_sync(dev))
++	{
++		PVR_DPF((PVR_DBG_ERROR,
++				"%s: host-memory cache device skips DMA syncs",
++				__func__));
++		put_device(dev);
++		return PVRSRV_ERROR_NOT_SUPPORTED;
++	}
++
++	gpsHostMemCacheDevice = dev;
++	return PVRSRV_OK;
++}
++
++/* Safe to call when OSCPUCacheHostMemDeviceInit() did not run or failed. */
++void OSCPUCacheHostMemDeviceDeInit(void)
++{
++	if (gpsHostMemCacheDevice != NULL)
++	{
++		put_device(gpsHostMemCacheDevice);
++		gpsHostMemCacheDevice = NULL;
++	}
++}
++
++static inline struct device *PVRDevNodeToDevice(PVRSRV_DEVICE_NODE *psDevNode)
++{
++	struct device *dev = NULL;
++
++	if (psDevNode->psDevConfig != NULL)
++	{
++		dev = psDevNode->psDevConfig->pvOSDevice;
++	}
++
++	return dev != NULL ? dev : gpsHostMemCacheDevice;
++}
++
++static inline dma_addr_t PVRPhysToDMA(struct device *dev, IMG_CPU_PHYADDR sCPUPhys)
++{
++	WARN_ON_ONCE(dev->dma_range_map != NULL);
++	return (dma_addr_t)sCPUPhys.uiAddr;
++}
++
++PVRSRV_ERROR OSCPUOperation(PVRSRV_CACHE_OP uiCacheOp)
++{
++	/*
++	 * The 4.14 code walked the cache hierarchy by set/way (DC CISW) on
++	 * every CPU. Set/way operations do not clean to the point of coherency
++	 * when there is a system cache, and are not safe while other CPUs can
++	 * allocate lines; Linux removed flush_cache_all() from arm64 for that
++	 * reason. cache_km.c never asks for a global flush on arm64
++	 * (bNoGlobalFlushImpl is forced true), and the other callers are
++	 * compiled out for arm64, so report the operation as unsupported and
++	 * let every caller use range-based maintenance.
++	 */
++	switch (uiCacheOp)
++	{
++		case PVRSRV_CACHE_OP_NONE:
++			return PVRSRV_OK;
++
++		case PVRSRV_CACHE_OP_CLEAN:
++		case PVRSRV_CACHE_OP_FLUSH:
++		case PVRSRV_CACHE_OP_INVALIDATE:
++			return PVRSRV_ERROR_NOT_SUPPORTED;
++
++		default:
++			PVR_DPF((PVR_DBG_ERROR,
++					"%s: Global cache operation type %d is invalid",
++					__func__, uiCacheOp));
++			PVR_ASSERT(0);
++			return PVRSRV_ERROR_INVALID_PARAMS;
++	}
++}
++
++void OSCPUCacheFlushRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
++							void *pvVirtStart,
++							void *pvVirtEnd,
++							IMG_CPU_PHYADDR sCPUPhysStart,
++							IMG_CPU_PHYADDR sCPUPhysEnd)
++{
++	struct device *dev = PVRDevNodeToDevice(psDevNode);
++	dma_addr_t sDMAAddr = PVRPhysToDMA(dev, sCPUPhysStart);
++	size_t uiSize = sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr;
++
++	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
++	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
++
++	/* Clean, then invalidate: the same pair the 4.14 code used. */
++	dma_sync_single_for_device(dev, sDMAAddr, uiSize, DMA_TO_DEVICE);
++	dma_sync_single_for_cpu(dev, sDMAAddr, uiSize, DMA_FROM_DEVICE);
++}
++
++void OSCPUCacheCleanRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
++							void *pvVirtStart,
++							void *pvVirtEnd,
++							IMG_CPU_PHYADDR sCPUPhysStart,
++							IMG_CPU_PHYADDR sCPUPhysEnd)
++{
++	struct device *dev = PVRDevNodeToDevice(psDevNode);
++
++	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
++	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
++
++	dma_sync_single_for_device(dev, PVRPhysToDMA(dev, sCPUPhysStart),
++							   sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr,
++							   DMA_TO_DEVICE);
++}
++
++void OSCPUCacheInvalidateRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
++								 void *pvVirtStart,
++								 void *pvVirtEnd,
++								 IMG_CPU_PHYADDR sCPUPhysStart,
++								 IMG_CPU_PHYADDR sCPUPhysEnd)
++{
++	struct device *dev = PVRDevNodeToDevice(psDevNode);
++
++	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
++	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
++
++	dma_sync_single_for_cpu(dev, PVRPhysToDMA(dev, sCPUPhysStart),
++							sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr,
++							DMA_FROM_DEVICE);
++}
++
++#else /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)) */
++
+ static void per_cpu_cache_flush(void *arg)
+ {
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4,2,0))
+@@ -231,6 +430,8 @@ void OSCPUCacheInvalidateRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
+ 	dma_ops->sync_single_for_cpu(dev, sCPUPhysStart.uiAddr, sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr, DMA_FROM_DEVICE);
+ }
+ 
++#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)) */
++
+ PVRSRV_CACHE_OP_ADDR_TYPE OSCPUCacheOpAddressType(void)
+ {
+ 	return PVRSRV_CACHE_OP_ADDR_TYPE_PHYSICAL;

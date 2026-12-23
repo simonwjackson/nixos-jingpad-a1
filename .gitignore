@@ -1,8 +1,34 @@
 result
 result-*
 .worktree/
-out/
-firmware/
+.ruff_cache/
+__pycache__/
+
+# Images and archives: the builds and the tools make them.
+/out/
 *.img
+*.img.*
+*.pac
+*.dtb
+*.dtbo
+*.ko
+*.gz
+*.xz
 *.zip
+*.tar
+*.tar.*
+
+# Never versioned here: the files of the stock system.
+/firmware/
+*.bit
+*.bin
+*.fw
+rgx.*
+
+# Never versioned here: keys, and copies of one tablet's partitions and logs.
 *.pem
+*.key
+id_ed25519*
+ssh_host_*
+/backup*/
+/logs*/

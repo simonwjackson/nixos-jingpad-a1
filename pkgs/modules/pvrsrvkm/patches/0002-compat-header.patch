@@ -1,0 +1,250 @@
+Compatibility helpers and header moves.
+- kernel_compatibility.h: strlcpy (removed 6.8), strncpy (gone in 7.3.6),
+  vmap instead of vm_map_ram (5.8 dropped its pgprot), ioremap_nocache
+  (5.6), del_timer_sync/from_timer renames (6.2/6.16), mmap_lock wrappers
+  (5.8), vm_flags_set (6.3).
+- <stdarg.h> -> <linux/stdarg.h> (5.15) in kernel code; <stdbool.h> ->
+  <linux/types.h>; include kernel_compatibility.h where strncpy/strlcpy
+  are used.
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/kernel_compatibility.h b/rogue/driver/kernel/drivers/staging/imgtec/kernel_compatibility.h
+index 21af7b3..30c42a5 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/kernel_compatibility.h
++++ b/rogue/driver/kernel/drivers/staging/imgtec/kernel_compatibility.h
+@@ -438,6 +438,80 @@ __pvr_access_ok_compat(int type, const void __user * addr, unsigned long size)
+ 
+ #endif
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0))
++/* Linux 6.8 removed strlcpy(). This copy keeps its contract: copy at most
++ * size - 1 bytes, always terminate, return strlen(src) so callers can see
++ * truncation. */
++#include <linux/string.h>
++static inline size_t pvr_strlcpy(char *dst, const char *src, size_t size)
++{
++	size_t len = strlen(src);
++
++	if (size) {
++		size_t n = (len >= size) ? size - 1 : len;
++
++		memcpy(dst, src, n);
++		dst[n] = '\0';
++	}
++	return len;
++}
++#define strlcpy(dst, src, size) pvr_strlcpy(dst, src, size)
++#endif
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
++/* strncpy() is gone in Linux 7.3.6 (checked; the exact release that removed
++ * it was not). Same contract: copy up to n bytes, zero-pad the rest, no
++ * terminator if src is n bytes or longer. */
++#include <linux/string.h>
++static inline char *pvr_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t len = strnlen(src, n);
++
++	memcpy(dst, src, len);
++	memset(dst + len, 0, n - len);
++	return dst;
++}
++#define strncpy(dst, src, n) pvr_strncpy(dst, src, n)
++#endif
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)) && \
++	!defined(PVRSRV_FORCE_SLOWER_VMAP_ON_64BIT_BUILDS)
++/* Linux 5.8 dropped the pgprot argument of vm_map_ram(); it always maps
++ * PAGE_KERNEL (cached). The DDK maps uncached and write-combined pages
++ * through it, so take its vmap() path, which keeps the pgprot. */
++#define PVRSRV_FORCE_SLOWER_VMAP_ON_64BIT_BUILDS
++#endif
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
++/* Linux 5.6 removed ioremap_nocache(); ioremap() is uncached (Device
++ * memory on arm64). */
++#define ioremap_nocache(addr, size) ioremap(addr, size)
++#endif
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++/* Linux 6.2 renamed del_timer_sync() to timer_delete_sync(); the old name
++ * was later removed. */
++#define del_timer_sync(timer) timer_delete_sync(timer)
++#endif
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
++/* Linux 6.16 renamed from_timer() to timer_container_of(). */
++#define from_timer(var, timer, field) timer_container_of(var, timer, field)
++#endif
++
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0))
++/* Linux 5.8 renamed mmap_sem to mmap_lock and added these wrappers. */
++#define mmap_read_lock(mm)    down_read(&(mm)->mmap_sem)
++#define mmap_read_unlock(mm)  up_read(&(mm)->mmap_sem)
++#define mmap_write_lock(mm)   down_write(&(mm)->mmap_sem)
++#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)
++#endif
++
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0))
++/* Linux 6.3 made vma->vm_flags read-only; writers use vm_flags_set(). */
++#define vm_flags_set(vma, flags) ((vma)->vm_flags |= (flags))
++#endif
++
+ #if defined(CONFIG_L4)
+ 
+ /*
+diff --git a/rogue/driver/services/server/common/pdump_server.c b/rogue/driver/services/server/common/pdump_server.c
+index 671564d..fda7d69 100644
+--- a/rogue/driver/services/server/common/pdump_server.c
++++ b/rogue/driver/services/server/common/pdump_server.c
+@@ -41,7 +41,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
+ #if defined(PDUMP)
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ 
+ #include "pvrversion.h"
+ #include "allocmem.h"
+diff --git a/rogue/driver/services/server/common/ri_server.c b/rogue/driver/services/server/common/ri_server.c
+index 76df4b9..13f9010 100644
+--- a/rogue/driver/services/server/common/ri_server.c
++++ b/rogue/driver/services/server/common/ri_server.c
+@@ -41,7 +41,11 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ #include "img_defs.h"
+ #include "allocmem.h"
+ #include "pvr_debug.h"
+diff --git a/rogue/driver/services/server/devices/rgx/rgxlayer_impl.c b/rogue/driver/services/server/devices/rgx/rgxlayer_impl.c
+index 9878800..97b2ac0 100644
+--- a/rogue/driver/services/server/devices/rgx/rgxlayer_impl.c
++++ b/rogue/driver/services/server/devices/rgx/rgxlayer_impl.c
+@@ -51,8 +51,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include "pmr.h"
+ 
+ #if defined (PDUMP)
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
+ #endif
++#endif
+ 
+ void RGXMemCopy(const void *hPrivate,
+ 		void *pvDst,
+diff --git a/rogue/driver/services/server/env/linux/km_apphint.c b/rogue/driver/services/server/env/linux/km_apphint.c
+index dd76384..9041d9c 100644
+--- a/rogue/driver/services/server/env/linux/km_apphint.c
++++ b/rogue/driver/services/server/env/linux/km_apphint.c
+@@ -46,7 +46,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <linux/moduleparam.h>
+ #include <linux/workqueue.h>
+ #include <linux/string.h>
+-#include <stdbool.h>
++#include <linux/types.h> /* bool; kernel code has no <stdbool.h> */
++#include "kernel_compatibility.h"
+ 
+ /* Common and SO layer */
+ #include "img_defs.h"
+@@ -73,7 +74,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include "km_apphint.h"
+ 
+ #if defined(PDUMP)
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ #include "pdump_km.h"
+ #endif
+ 
+diff --git a/rogue/driver/services/server/env/linux/pvr_debug.c b/rogue/driver/services/server/env/linux/pvr_debug.c
+index 8a37d2b..065469d 100644
+--- a/rogue/driver/services/server/env/linux/pvr_debug.c
++++ b/rogue/driver/services/server/env/linux/pvr_debug.c
+@@ -51,7 +51,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+ #include <linux/slab.h>
++#include "kernel_compatibility.h"
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ 
+ #include "allocmem.h"
+ #include "pvrversion.h"
+diff --git a/rogue/driver/services/server/include/lists.h b/rogue/driver/services/server/include/lists.h
+index fd25c45..bf5e43c 100644
+--- a/rogue/driver/services/server/include/lists.h
++++ b/rogue/driver/services/server/include/lists.h
+@@ -46,7 +46,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ /* instruct QAC to ignore warnings about the following custom formatted macros */
+ /* PRQA S 0881,3410 ++ */
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ #include "img_types.h"
+ #include "device.h"
+ #include "power.h"
+diff --git a/rogue/driver/services/server/include/osfunc.h b/rogue/driver/services/server/include/osfunc.h
+index 9915a99..2dc9d8d 100644
+--- a/rogue/driver/services/server/include/osfunc.h
++++ b/rogue/driver/services/server/include/osfunc.h
+@@ -58,7 +58,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #endif
+ #endif
+ 
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ 
+ #if defined(__QNXNTO__)
+ #include <stdio.h>
+diff --git a/rogue/driver/services/server/include/pdump_km.h b/rogue/driver/services/server/include/pdump_km.h
+index abafc5e..1e02790 100644
+--- a/rogue/driver/services/server/include/pdump_km.h
++++ b/rogue/driver/services/server/include/pdump_km.h
+@@ -45,8 +45,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #define PDUMP_KM_H
+ 
+ #if defined(PDUMP)
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
+ #endif
++#endif
+ 
+ /* services/srvkm/include/ */
+ #include "device.h"
+diff --git a/rogue/driver/services/shared/common/htbuffer.c b/rogue/driver/services/shared/common/htbuffer.c
+index 3bd211c..4f46e96 100644
+--- a/rogue/driver/services/shared/common/htbuffer.c
++++ b/rogue/driver/services/shared/common/htbuffer.c
+@@ -45,7 +45,11 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
++#if defined(__KERNEL__)
++#include <linux/stdarg.h> /* Linux 5.15+ has no <stdarg.h> for kernel code */
++#else
+ #include <stdarg.h>
++#endif
+ #include "htbuffer.h"
+ //#include "allocmem.h"
+ #include "osfunc.h"

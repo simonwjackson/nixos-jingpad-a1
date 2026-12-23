@@ -1,0 +1,502 @@
+OS layer and memory management.
+- pfn_t is gone (7.3.6; detected with __has_include): plain PFNs, as before 4.5.
+- mmap_sem -> mmap_lock, vm_flags_set().
+- register_shrinker() -> shrinker_alloc()/shrinker_register() (6.7).
+- vm_map_ram() without pgprot (5.8): cached-only users keep it, the others
+  take the vmap() path; vmap() gets VM_MAP, not VMA flags.
+- getrawmonotonic() -> ktime_get_raw_ns().
+- sched_setscheduler() unexported (5.9) -> sched_set_fifo_low().
+- devfreq min_freq/max_freq removed (5.5); the core uses the OPP table.
+- dma_alloc_coherent() with a NULL device (host-memory node) oopses now;
+  take the alloc_pages() fallback, as 4.14's dummy_dma_ops made it.
+diff --git a/rogue/driver/services/server/common/cache_km.c b/rogue/driver/services/server/common/cache_km.c
+index 34142ed..527a240 100644
+--- a/rogue/driver/services/server/common/cache_km.c
++++ b/rogue/driver/services/server/common/cache_km.c
+@@ -1451,7 +1451,11 @@ static INLINE PVRSRV_ERROR CacheOpValidateVAOffset(PMR *psPMR,
+ 	}
+ 	else if (mm)
+ 	{
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
++		mmap_read_lock(mm);
++#else
+ 		down_read(&mm->mmap_sem);
++#endif
+ 
+ 		vma = find_vma(mm, (unsigned long)(uintptr_t)pvAddr);
+ 		if (!vma ||
+@@ -1476,7 +1480,11 @@ static INLINE PVRSRV_ERROR CacheOpValidateVAOffset(PMR *psPMR,
+ 			pvAddr = NULL;
+ 		}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
++		mmap_read_unlock(mm);
++#else
+ 		up_read(&mm->mmap_sem);
++#endif
+ 	}
+ 	else
+ 	{
+diff --git a/rogue/driver/services/server/env/linux/osfunc.c b/rogue/driver/services/server/env/linux/osfunc.c
+index 8b75ab4..b1f927b 100644
+--- a/rogue/driver/services/server/env/linux/osfunc.c
++++ b/rogue/driver/services/server/env/linux/osfunc.c
+@@ -66,10 +66,13 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <linux/workqueue.h>
+ #include <linux/kthread.h>
+ #include <linux/utsname.h>
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++/* pfn_t (Linux 4.5) is gone again in Linux 7.3.6; without it the code
++ * passes plain PFNs, as it did before 4.5. */
++#if defined(PVR_HAS_PFN_T) && __has_include(<linux/pfn_t.h>)
++#define PVR_HAS_PFN_T
+ #include <linux/pfn_t.h>
++#endif
+ #include <linux/pfn.h>
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
+ #include <linux/sched/clock.h>
+ #include <linux/sched/signal.h>
+@@ -621,10 +624,15 @@ PVRSRV_ERROR OSClockMonotonicus64(IMG_UINT64 *pui64Time)
+ 
+ IMG_UINT64 OSClockMonotonicRawns64(void)
+ {
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
++	/* getrawmonotonic() and struct timespec are gone (y2038 work). */
++	return ktime_get_raw_ns();
++#else
+ 	struct timespec ts;
+ 
+ 	getrawmonotonic(&ts);
+ 	return (IMG_UINT64) ts.tv_sec * 1000000000 + ts.tv_nsec;
++#endif
+ }
+ 
+ IMG_UINT64 OSClockMonotonicRawus64(void)
+@@ -955,11 +963,21 @@ PVRSRV_ERROR OSThreadCreatePriority(IMG_HANDLE *phThread,
+ 	if (eThreadPriority != OS_THREAD_NOSET_PRIORITY &&
+ 	    eThreadPriority < OS_THREAD_LAST_PRIORITY)
+ 	{
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0))
++		/* Linux 5.9 unexported sched_setscheduler(); modules pick from
++		 * fixed RT levels. sched_set_fifo_low() keeps the thread SCHED_FIFO
++		 * as UBports wanted (priority 1 instead of 16), still below
++		 * threaded IRQ handlers (50), as 16 was. */
++		set_user_nice(psOSThreadData->kthread,
++		              ai32OSPriorityValues[eThreadPriority]);
++		sched_set_fifo_low(psOSThreadData->kthread);
++#else
+ 		struct sched_param param = { .sched_priority = 16 };
+ 
+ 		set_user_nice(psOSThreadData->kthread,
+ 		              ai32OSPriorityValues[eThreadPriority]);
+ 		sched_setscheduler(psOSThreadData->kthread, SCHED_FIFO, &param);
++#endif
+ 	}
+ 
+ 	*phThread = psOSThreadData;
+@@ -1701,11 +1719,11 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+                                          IMG_UINT32 *pai32FreeIndices,
+                                          IMG_BOOL bIsLMA)
+ {
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 	pfn_t sPFN;
+ #else
+ 	IMG_UINT64 uiPFN;
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
++#endif /* defined(PVR_HAS_PFN_T) */
+ 
+ 	PVRSRV_ERROR eError;
+ 
+@@ -1737,7 +1755,7 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 	}
+ 
+ 	/* Acquire the memory sem */
+-	down_write(&psMM->mmap_sem);
++	mmap_write_lock(psMM);
+ 
+ 	psMapping = psVMA->vm_file->f_mapping;
+ 
+@@ -1765,7 +1783,7 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 
+ 	if ((psVMA->vm_flags & VM_MIXEDMAP) || bIsLMA)
+ 	{
+-		psVMA->vm_flags |= VM_MIXEDMAP;
++		vm_flags_set(psVMA, VM_MIXEDMAP);
+ 		bMixedMap = IMG_TRUE;
+ 	}
+ 	else
+@@ -1776,7 +1794,7 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 			{
+ 
+ 				psPage = (struct page *)psPageArray[pai32AllocIndices[ui32Loop]];
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 				sPFN = page_to_pfn_t(psPage);
+ 
+ 				if (!pfn_t_valid(sPFN) || page_count(pfn_t_to_page(sPFN)) == 0)
+@@ -1784,10 +1802,10 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 				uiPFN = page_to_pfn(psPage);
+ 
+ 				if (!pfn_valid(uiPFN) || (page_count(pfn_to_page(uiPFN)) == 0))
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
++#endif /* defined(PVR_HAS_PFN_T) */
+ 				{
+ 					bMixedMap = IMG_TRUE;
+-					psVMA->vm_flags |= VM_MIXEDMAP;
++					vm_flags_set(psVMA, VM_MIXEDMAP);
+ 					break;
+ 				}
+ 			}
+@@ -1808,22 +1826,22 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 			{
+ 				phys_addr_t uiAddr = sCpuPAHeapBase.uiAddr +
+ 				                     ((IMG_DEV_PHYADDR *)psPageArray)[pai32AllocIndices[ui32Loop]].uiAddr;
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 				sPFN = phys_to_pfn_t(uiAddr, 0);
+ 				psPage = pfn_t_to_page(sPFN);
+ #else
+ 				uiPFN = uiAddr >> PAGE_SHIFT;
+ 				psPage = pfn_to_page(uiPFN);
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
++#endif /* defined(PVR_HAS_PFN_T) */
+ 			}
+ 			else
+ 			{
+ 				psPage = (struct page *)psPageArray[pai32AllocIndices[ui32Loop]];
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 				sPFN = page_to_pfn_t(psPage);
+ #else
+ 				uiPFN = page_to_pfn(psPage);
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
++#endif /* defined(PVR_HAS_PFN_T) */
+ 			}
+ 
+ 			if (bMixedMap)
+@@ -1831,7 +1849,11 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0))
+ 				vm_fault_t vmf;
+ 
++#if defined(PVR_HAS_PFN_T)
+ 				vmf = vmf_insert_mixed(psVMA, uiCPUVirtAddr, sPFN);
++#else
++				vmf = vmf_insert_mixed(psVMA, uiCPUVirtAddr, uiPFN);
++#endif
+ 				if (vmf & VM_FAULT_ERROR)
+ 				{
+ 					err = vm_fault_to_errno(vmf, 0);
+@@ -1840,7 +1862,7 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 				{
+ 					err = 0;
+ 				}
+-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#elif defined(PVR_HAS_PFN_T)
+ 				err = vm_insert_mixed(psVMA, uiCPUVirtAddr, sPFN);
+ #else
+ 				err = vm_insert_mixed(psVMA, uiCPUVirtAddr, uiPFN);
+@@ -1862,7 +1884,7 @@ PVRSRV_ERROR OSChangeSparseMemCPUAddrMap(void **psPageArray,
+ 
+ 	eError = PVRSRV_OK;
+ 	eFailed:
+-	up_write(&psMM->mmap_sem);
++	mmap_write_unlock(psMM);
+ 
+ 	return eError;
+ }
+diff --git a/rogue/driver/services/server/env/linux/physmem_osmem_linux.c b/rogue/driver/services/server/env/linux/physmem_osmem_linux.c
+index 814b5a8..19cc4bb 100644
+--- a/rogue/driver/services/server/env/linux/physmem_osmem_linux.c
++++ b/rogue/driver/services/server/env/linux/physmem_osmem_linux.c
+@@ -566,6 +566,10 @@ static struct shrinker g_sShrinker =
+ 	.shrink = _ShrinkPagePool,
+ 	.seeks = DEFAULT_SEEKS
+ };
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0))
++/* Linux 6.7 replaced register_shrinker() on a static struct with
++ * shrinker_alloc() + shrinker_register(). */
++static struct shrinker *g_psShrinker;
+ #else
+ static struct shrinker g_sShrinker =
+ {
+@@ -584,7 +588,18 @@ void LinuxInitPhysmem(void)
+ 	if (g_psLinuxPagePoolCache)
+ 	{
+ 		/* Only create the shrinker if we created the cache OK */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0))
++		g_psShrinker = shrinker_alloc(0, "pvr-pp");
++		if (g_psShrinker)
++		{
++			g_psShrinker->count_objects = _CountObjectsInPagePool;
++			g_psShrinker->scan_objects = _ScanObjectsInPagePool;
++			g_psShrinker->seeks = DEFAULT_SEEKS;
++			shrinker_register(g_psShrinker);
++		}
++#else
+ 		register_shrinker(&g_sShrinker);
++#endif
+ 	}
+ 
+ 	OSAtomicWrite(&g_iPoolCleanTasks, 0);
+@@ -614,7 +629,12 @@ void LinuxDeinitPhysmem(void)
+ 	/* Free the page cache */
+ 	kmem_cache_destroy(g_psLinuxPagePoolCache);
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0))
++	shrinker_free(g_psShrinker); /* NULL is allowed */
++	g_psShrinker = NULL;
++#else
+ 	unregister_shrinker(&g_sShrinker);
++#endif
+ 	_PagePoolUnlock();
+ 
+ 	kmem_cache_destroy(g_psLinuxPageArray);
+@@ -946,7 +966,8 @@ _ZeroPageArray(IMG_UINT32 uiNumToClean,
+ 		                        uiNumToClean;
+ 
+ #if !defined(CONFIG_64BIT) || defined(PVRSRV_FORCE_SLOWER_VMAP_ON_64BIT_BUILDS)
+-		pvAddr = vmap(ppsCleanArray, uiToClean, VM_WRITE, pgprot);
++		/* vmap() takes vm_struct flags (VM_MAP), not VMA flags. */
++		pvAddr = vmap(ppsCleanArray, uiToClean, VM_MAP, pgprot);
+ #else
+ 		pvAddr = vm_map_ram(ppsCleanArray, uiToClean, -1, pgprot);
+ #endif
+@@ -1497,7 +1518,9 @@ _ApplyCacheMaintenance(PVRSRV_DEVICE_NODE *psDevNode,
+ 
+ 		if (OSCPUCacheOpAddressType() == PVRSRV_CACHE_OP_ADDR_TYPE_VIRTUAL)
+ 		{
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0))
+ 			pgprot_t pgprot = PAGE_KERNEL;
++#endif
+ 
+ 			IMG_UINT32 uiNumToClean = uiNumPages;
+ 			struct page **ppsCleanArray = ppsPage;
+@@ -1512,7 +1535,12 @@ _ApplyCacheMaintenance(PVRSRV_DEVICE_NODE *psDevNode,
+ 				IMG_CPU_PHYADDR sUnused =
+ 					{ IMG_CAST_TO_CPUPHYADDR_UINT(0xCAFEF00DDEADBEEFULL) };
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
++				/* pgprot is PAGE_KERNEL here, which vm_map_ram() now always uses. */
++				pvAddr = vm_map_ram(ppsCleanArray, uiToClean, -1);
++#else
+ 				pvAddr = vm_map_ram(ppsCleanArray, uiToClean, -1, pgprot);
++#endif
+ 				if (!pvAddr)
+ 				{
+ 					PVR_DPF((PVR_DBG_ERROR,
+@@ -1667,6 +1695,11 @@ _AllocOSPage_CMA(PMR_OSPAGEARRAY_DATA *psPageArrayData,
+ 		DisableOOMKiller();
+ #if defined(CONFIG_L4) || defined(PVR_LINUX_PHYSMEM_SUPPRESS_DMA_AC)
+ 		virt_addr = NULL;
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
++		/* No OS device (host-memory node): 4.14's dummy_dma_ops failed
++		   here and the alloc_pages() fallback below ran; 7.3.6's
++		   dma_alloc_attrs() dereferences dev. Take the fallback. */
++		virt_addr = dev ? dma_alloc_coherent(dev, alloc_size, &bus_addr, gfp_flags) : NULL;
+ #else
+ 		virt_addr = dma_alloc_coherent(dev, alloc_size, &bus_addr, gfp_flags);
+ #endif
+@@ -3174,7 +3207,8 @@ PMRAcquireKernelMappingDataOSMem(PMR_IMPL_PRIVDATA pvPriv,
+ 	}
+ 
+ #if !defined(CONFIG_64BIT) || defined(PVRSRV_FORCE_SLOWER_VMAP_ON_64BIT_BUILDS)
+-	pvAddress = vmap(pagearray, ui32PageCount, VM_READ | VM_WRITE, prot);
++	/* vmap() takes vm_struct flags (VM_MAP), not VMA flags. */
++	pvAddress = vmap(pagearray, ui32PageCount, VM_MAP, prot);
+ #else
+ 	pvAddress = vm_map_ram(pagearray, ui32PageCount, -1, prot);
+ #endif
+diff --git a/rogue/driver/services/server/env/linux/pmr_os.c b/rogue/driver/services/server/env/linux/pmr_os.c
+index 00bb901..7b08ca7 100644
+--- a/rogue/driver/services/server/env/linux/pmr_os.c
++++ b/rogue/driver/services/server/env/linux/pmr_os.c
+@@ -48,10 +48,13 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <asm/api-l4env/api.h>
+ #endif
+ #include <linux/version.h>
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++/* pfn_t (Linux 4.5) is gone again in Linux 7.3.6; without it the code
++ * passes plain PFNs, as it did before 4.5. */
++#if defined(PVR_HAS_PFN_T) && __has_include(<linux/pfn_t.h>)
++#define PVR_HAS_PFN_T
+ #include <linux/pfn_t.h>
+-#include <linux/pfn.h>
+ #endif
++#include <linux/pfn.h>
+ 
+ #include "img_defs.h"
+ #include "pvr_debug.h"
+@@ -212,7 +215,7 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 							IMG_BOOL bUseMixedMap)
+ {
+ 	IMG_INT32 iStatus;
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 	pfn_t sPFN;
+ #else
+ 	unsigned long uiPFN;
+@@ -239,13 +242,13 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 	}
+ 
+ #if defined(ARM)
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 	sPFN = pfn_to_pfn_t(dma_to_pfn(dev, psCpuPAddr->uiAddr));
+ #else
+ 	uiPFN = dma_to_pfn(dev, psCpuPAddr->uiAddr);
+ #endif
+ #else /* defined(ARM) */
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 	sPFN =  pfn_to_pfn_t(((uintptr_t) pvVAddr) >> PAGE_SHIFT);
+ #else
+ 	uiPFN = ((uintptr_t) pvVAddr) >> PAGE_SHIFT;
+@@ -254,7 +257,7 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ #endif
+ 	PVR_ASSERT(bUseVMInsertPage == IMG_FALSE);
+ #else /* defined(CONFIG_L4) */
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 	sPFN = phys_to_pfn_t(psCpuPAddr->uiAddr, 0);
+ #else
+ 	uiPFN = psCpuPAddr->uiAddr >> PAGE_SHIFT;
+@@ -279,7 +282,11 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 
+ 			vmf = vmf_insert_mixed(ps_vma,
+ 								  	ps_vma->vm_start + uiOffset,
++#if defined(PVR_HAS_PFN_T)
+ 								  	sPFN);
++#else
++									uiPFN);
++#endif
+ 			if (vmf & VM_FAULT_ERROR)
+ 			{
+ 				iStatus = vm_fault_to_errno(vmf, 0);
+@@ -291,7 +298,7 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ #else
+ 			iStatus = vm_insert_mixed(ps_vma,
+ 									  ps_vma->vm_start + uiOffset,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 									  sPFN);
+ #else
+ 									  uiPFN);
+@@ -303,7 +310,7 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 			/* Since kernel 3.7 this sets VM_MIXEDMAP internally */
+ 			iStatus = vm_insert_page(ps_vma,
+ 									 ps_vma->vm_start + uiOffset,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 									 pfn_t_to_page(sPFN));
+ #else
+ 									 pfn_to_page(uiPFN));
+@@ -352,7 +359,7 @@ static INLINE int _OSMMapPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 
+ 		iStatus = remap_pfn_range(ps_vma,
+ 								  ps_vma->vm_start + uiOffset,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 								  pfn_t_to_pfn(sPFN),
+ #else
+ 								  uiPFN,
+@@ -436,19 +443,19 @@ OSMMapPMRGeneric(PMR *psPMR, PMR_MMAP_DATA pOSMMapData)
+ 	}
+ 	ps_vma->vm_page_prot = sPageProt;
+ 
+-	ps_vma->vm_flags |= VM_IO;
++	vm_flags_set(ps_vma, VM_IO);
+ 
+ 	/* Don't include the mapping in core dumps */
+-	ps_vma->vm_flags |= VM_DONTDUMP;
++	vm_flags_set(ps_vma, VM_DONTDUMP);
+ 
+ 	/*
+ 	 * Disable mremap because our nopage handler assumes all
+ 	 * page requests have already been validated.
+ 	 */
+-	ps_vma->vm_flags |= VM_DONTEXPAND;
++	vm_flags_set(ps_vma, VM_DONTEXPAND);
+ 
+ 	/* Don't allow mapping to be inherited across a process fork */
+-	ps_vma->vm_flags |= VM_DONTCOPY;
++	vm_flags_set(ps_vma, VM_DONTCOPY);
+ 
+ 	uiLength = ps_vma->vm_end - ps_vma->vm_start;
+ 
+@@ -509,7 +516,7 @@ OSMMapPMRGeneric(PMR *psPMR, PMR_MMAP_DATA pOSMMapData)
+ 	 */
+ 	if (bUseVMInsertPage)
+ 	{
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 		pfn_t sPFN;
+ #else
+ 		unsigned long uiPFN;
+@@ -519,7 +526,7 @@ OSMMapPMRGeneric(PMR *psPMR, PMR_MMAP_DATA pOSMMapData)
+ 		{
+ 			if (pbValid[uiOffsetIdx])
+ 			{
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
++#if defined(PVR_HAS_PFN_T)
+ 				sPFN = phys_to_pfn_t(psCpuPAddr[uiOffsetIdx].uiAddr, 0);
+ 
+ 				if (!pfn_t_valid(sPFN) || page_count(pfn_t_to_page(sPFN)) == 0)
+@@ -528,7 +535,7 @@ OSMMapPMRGeneric(PMR *psPMR, PMR_MMAP_DATA pOSMMapData)
+ 				PVR_ASSERT(((IMG_UINT64)uiPFN << PAGE_SHIFT) == psCpuPAddr[uiOffsetIdx].uiAddr);
+ 
+ 				if (!pfn_valid(uiPFN) || page_count(pfn_to_page(uiPFN)) == 0)
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) */
++#endif /* defined(PVR_HAS_PFN_T) */
+ 				{
+ 					bUseMixedMap = IMG_TRUE;
+ 					break;
+@@ -538,12 +545,12 @@ OSMMapPMRGeneric(PMR *psPMR, PMR_MMAP_DATA pOSMMapData)
+ 
+ 		if (bUseMixedMap)
+ 		{
+-			ps_vma->vm_flags |= VM_MIXEDMAP;
++			vm_flags_set(ps_vma, VM_MIXEDMAP);
+ 		}
+ 	}
+ 	else
+ 	{
+-		ps_vma->vm_flags |= VM_PFNMAP;
++		vm_flags_set(ps_vma, VM_PFNMAP);
+ 	}
+ 
+ 	/* For each PMR page-size contiguous bytes, map page(s) into user VMA */
+diff --git a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+index 0fdd3c0..408bcc7 100644
+--- a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
++++ b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+@@ -508,9 +508,13 @@ PVRSRV_ERROR InitDVFS(PPVRSRV_DEVICE_NODE psDeviceNode)
+ #if	defined(CHROMIUMOS_KERNEL) && (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)) && (LINUX_VERSION_CODE < KERNEL_VERSION(4, 5, 0))
+ 	psDVFSDevice->psDevFreq->policy.user.min_freq = min_freq;
+ 	psDVFSDevice->psDevFreq->policy.user.max_freq = max_freq;
+-#else
++#elif (LINUX_VERSION_CODE < KERNEL_VERSION(5, 5, 0))
+ 	psDVFSDevice->psDevFreq->min_freq = min_freq;
+ 	psDVFSDevice->psDevFreq->max_freq = max_freq;
++#else
++	/* Linux 5.5 removed devfreq->min_freq/max_freq. The core takes the
++	 * range from the OPP table (scaling_min_freq/scaling_max_freq), which
++	 * is where GetOPPValues() read min_freq and max_freq from. */
+ #endif
+ 
+ 	err = devfreq_register_opp_notifier(psDev, psDVFSDevice->psDevFreq);
+diff --git a/rogue/driver/services/system/common/env/linux/dma_support.c b/rogue/driver/services/system/common/env/linux/dma_support.c
+index beba85b..d4443b9 100644
+--- a/rogue/driver/services/system/common/env/linux/dma_support.c
++++ b/rogue/driver/services/system/common/env/linux/dma_support.c
+@@ -141,7 +141,8 @@ SysDmaAcquireKernelAddress(struct page *psPage, IMG_UINT64 ui64Size, void *pvOSD
+ 
+ 	/* Remap pages into VMALLOC space */
+ #if !defined(CONFIG_64BIT) || defined(PVRSRV_FORCE_SLOWER_VMAP_ON_64BIT_BUILDS)
+-	pvVirtAddr = vmap(pagearray, ui32PgCount, VM_READ | VM_WRITE, prot);
++	/* vmap() takes vm_struct flags (VM_MAP), not VMA flags. */
++	pvVirtAddr = vmap(pagearray, ui32PgCount, VM_MAP, prot);
+ #else
+ 	pvVirtAddr = vm_map_ram(pagearray, ui32PgCount, -1, prot);
+ #endif

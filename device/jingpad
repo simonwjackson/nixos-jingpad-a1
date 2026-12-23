@@ -1,0 +1,141 @@
+#!/bin/busybox sh
+# The commands of the rescue (docs/recovery.md). tools/jingpad calls them too.
+set -u
+export PATH=/bin
+# shellcheck source=device/functions
+. /lib/jingpad/functions
+
+stop() {
+  echo "STOP: $*" >&2
+  exit 1
+}
+
+# What Android 10 of this tablet puts into its f2fs: encrypt, quota_ino, verity. With any
+# other feature this kernel could write something that Android's kernel cannot read.
+KNOWN_FEATURES=0x481
+
+usage() {
+  cat << 'TEXT'
+jingpad info                  what runs here, and what is on userdata
+jingpad partitions            name, device and bytes of each partition
+jingpad install BYTES SHA256 MIB   make the root file and write the image from stdin
+jingpad remove                delete the root file
+jingpad start                 leave the rescue and start NixOS
+jingpad android               restart into what the partition boot has
+TEXT
+}
+
+info() {
+  echo "kernel $(uname -r)"
+  echo "model $(tr '\0' '\n' < /proc/device-tree/model)"
+  echo "watchdog $(cat /sys/class/watchdog/watchdog0/identity 2> /dev/null || echo none)"
+  for supply in /sys/class/power_supply/*; do
+    [ ! -f "$supply/capacity" ] || echo "battery $(cat "$supply/capacity")% $(cat "$supply/status")"
+  done
+  userdata=$(partition userdata) || { echo "userdata none"; return; }
+  echo "userdata $userdata $(blockdev --getsize64 "$userdata")"
+  jingpad-extents info "$userdata" 2>&1 | grep -E '^(features|current)|no f2fs' | sed 's/^/f2fs /'
+  if open_userdata 2> /dev/null; then
+    if [ -f $IMAGE ]; then echo "root $(stat -c %s $IMAGE)"; else echo "root none"; fi
+    close_userdata
+  fi
+}
+
+partitions() {
+  for entry in /sys/class/block/sd*/uevent; do
+    node=$(basename "${entry%/uevent}")
+    name=$(sed -n s/PARTNAME=//p "$entry")
+    # The bootloader's own two disks have no partitions.
+    if [ -z "$name" ]; then
+      grep -qs PARTNAME= "${entry%/uevent}"/sd*/uevent && continue
+      name=$node
+    fi
+    echo "$name /dev/$node $(blockdev --getsize64 "/dev/$node")"
+  done
+}
+
+check_userdata() {
+  facts=$(jingpad-extents info "$userdata" 2>&1) || stop "userdata is not Android's: $facts. Start Android once and set it up"
+  features=$(echo "$facts" | sed -n 's/^features \(0x[0-9a-f]*\).*/\1/p')
+  [ $((features & ~KNOWN_FEATURES)) = 0 ] || stop "userdata has the features $features. Nobody has checked these"
+  current=$(echo "$facts" | grep '^current')
+  case " $current " in
+    *" error "* | *" fsck "* | *" quota_need_fsck "* | *" disabled "*) stop "userdata has an error. Start Android once, which repairs it" ;;
+    *" umount "*) ;;
+    *) stop "Android did not end cleanly. Start it once and switch it off in its menu" ;;
+  esac
+}
+
+# The only time that Linux writes Android's filesystem itself: one file, in full, pinned,
+# so that no later cleaning moves it. Then the filesystem is closed for good.
+make_file() {
+  blockdev --setrw "$userdata"
+  mount -t f2fs "$userdata" /data || stop "cannot write userdata"
+  mkdir -p "${IMAGE%/*}"
+  [ ! -e $IMAGE ] || { umount /data; stop "there is a root file already. Remove it first: jingpad remove"; }
+  rm -f $IMAGE.new $MANIFEST
+  free=$(df -m /data | awk 'END { print $4 }')
+  if [ "$free" -lt $(($1 + 4096)) ]; then
+    umount /data
+    stop "userdata has $free MiB free, and this needs $1 MiB and 4 GiB more"
+  fi
+  echo "making a file of $1 MiB. It is written in full, which takes some minutes"
+  if touch $IMAGE.new && jingpad-extents pin $IMAGE.new && fallocate -l "$1M" $IMAGE.new &&
+    dd if=/dev/zero of=$IMAGE.new bs=4M count=$(($1 / 4)) conv=notrunc,fsync 2> /dev/null &&
+    jingpad-extents seal $IMAGE.new > $MANIFEST && mv $IMAGE.new $IMAGE && sync; then
+    umount /data
+  else
+    rm -f $IMAGE.new $MANIFEST
+    umount /data
+    stop "cannot make the file"
+  fi
+}
+
+install() {
+  bytes=$1 sum=$2 mib=$3
+  [ $((mib % 4)) = 0 ] && [ $((mib * 1048576)) -ge "$bytes" ] || stop "the size $mib MiB does not fit the image"
+  userdata=$(partition userdata) || stop "there is no partition userdata"
+  ! grep -q "^$userdata " /proc/mounts || stop "userdata is in use"
+  check_userdata
+  make_file "$mib"
+  map_root rw || stop "cannot map the new file: $(cat /tmp/map-error 2> /dev/null)"
+  echo "writing the system"
+  head -c "$bytes" | dd of="$dm" bs=4M iflag=fullblock conv=fsync 2> /dev/null
+  # Read it back from the storage and not from memory.
+  echo 3 > /proc/sys/vm/drop_caches
+  have=$(head -c "$bytes" "$dm" | sha256sum | cut -d' ' -f1)
+  if [ "$have" != "$sum" ]; then
+    unmap_root
+    remove
+    stop "the system arrived damaged. Nothing is left of it"
+  fi
+  e2fsck -f -p "$dm" > /tmp/e2fsck 2>&1
+  [ $? -le 1 ] || { cat /tmp/e2fsck; unmap_root; stop "the new root has errors"; }
+  resize2fs "$dm" > /dev/null 2>&1 || { unmap_root; stop "cannot enlarge the new root"; }
+  unmap_root
+  open_userdata || stop "cannot read userdata again"
+  if ! jingpad-extents check $IMAGE $MANIFEST; then close_userdata; stop "the file moved while it was written"; fi
+  close_userdata
+  echo "INSTALLED: $mib MiB. Start it with: jingpad start"
+}
+
+remove() {
+  userdata=$(partition userdata) || stop "there is no partition userdata"
+  check_userdata
+  blockdev --setrw "$userdata"
+  mount -t f2fs "$userdata" /data || stop "cannot write userdata"
+  rm -f $IMAGE $IMAGE.new $MANIFEST
+  rmdir "${IMAGE%/*}" 2> /dev/null
+  umount /data
+  echo "REMOVED"
+}
+
+case "${1:-}" in
+  info) info ;;
+  partitions) partitions ;;
+  install) [ $# = 4 ] || stop "use: jingpad install BYTES SHA256 MIB"; install "$2" "$3" "$4" ;;
+  remove) remove ;;
+  start) touch /tmp/start; echo "NixOS starts now" ;;
+  android) echo "restarting"; sync; (sleep 1; reboot -f) & ;;
+  *) usage; exit 2 ;;
+esac

@@ -1,7 +1,6 @@
-# The PowerVR GPU (docs/graphics.md): the vendor's libraries where they look
-# for each other, the kernel driver, access for the desktop user, and
-# jingpad-gpu-run, which gives a compositor its environment. It does not
-# choose a compositor.
+# The PowerVR GPU (../docs/graphics.md): the vendor's libraries where they look for each
+# other, the kernel driver, access for the desktop user, and jingpad-gpu-run, which
+# gives a compositor its environment. It does not choose a compositor.
 {
   config,
   lib,
@@ -9,7 +8,8 @@
   ...
 }:
 let
-  cfg = config.hardware.jingpad-a1.gpu;
+  parent = config.hardware.jingpad-a1;
+  cfg = parent.gpu;
   gpu = import ../pkgs/gpu { inherit pkgs; };
 in
 {
@@ -18,81 +18,70 @@ in
 
     androidFiles = lib.mkOption {
       type = lib.types.externalPath;
-      default = "/var/lib/jingpad-a1/android";
+      default = "/var/lib/jingpad/android";
       description = ''
-        Directory on the tablet with the vendor's GPU libraries, as
-        `system/lib64` and `vendor/lib64`. `pkgs/gpu/android-files.sha256`
-        lists the files. They are not ours to publish: take them from your own
-        tablet or from the official ROM.
-      '';
-    };
-
-    checkFiles = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Compare the libraries with the known hashes before the driver starts.
-        The libraries and the kernel driver must be one build of the DDK
-        (1.11@5516664).
+        Directory on the tablet for the vendor's GPU libraries (22 MB). They are not
+        ours to publish. The first start takes them out of the tablet's own partition
+        "super", which stays as it is. When that partition is empty, put them here
+        yourself: `jingpad-gpu-files` takes them from an image too.
       '';
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkIf (parent.enable && cfg.enable) {
     environment.systemPackages = [
-      gpu.run
+      gpu.files
       gpu.path-check
+      gpu.run
     ];
 
-    # Android libraries have absolute paths in them.
-    systemd.tmpfiles.settings."10-jingpad-gpu" = {
-      "/system/lib64"."L+".argument = "${cfg.androidFiles}/system/lib64";
-      "/system/build.prop"."L+".argument = "${gpu.android-config}/build.prop";
-      "/vendor/lib64"."L+".argument = "${cfg.androidFiles}/vendor/lib64";
-      "/vendor/etc/powervr.ini"."L+".argument = "${gpu.android-config}/powervr.ini";
-    };
-
-    # 384 MHz and 0.70 V, the lowest step. The driver allows no other one
-    # unless it is told to (dvfs_max_index), and "userspace" does not ask.
+    boot.extraModulePackages = [ parent.build.modules.pvrsrvkm ];
+    # The device tree names it, so udev would load it before its firmware is there.
+    boot.blacklistedKernelModules = [ "pvrsrvkm" ];
+    # 384 MHz at 0.70 V, the lowest step and the one with the most hours on the tablet.
+    # The driver allows no higher one without dvfs_max_index.
     boot.extraModprobeConfig = "options pvrsrvkm dvfs_governor=userspace";
 
     systemd.services.jingpad-gpu = {
-      description = "JingPad PowerVR GPU: kernel driver and firmware";
+      description = "The PowerVR GPU: libraries, kernel driver and firmware";
       wantedBy = [ "multi-user.target" ];
+      wants = [ "jingpad-firmware.service" ];
       before = [
         "display-manager.service"
         "getty@tty1.service"
       ];
-      after = [ "systemd-tmpfiles-setup.service" ];
+      after = [
+        "systemd-tmpfiles-setup.service"
+        "jingpad-firmware.service"
+      ];
       path = [
+        gpu.files
         pkgs.coreutils
         pkgs.gnugrep
         pkgs.kmod
       ];
+      environment = {
+        ANDROID_FILES = cfg.androidFiles;
+        ANDROID_CONFIG = gpu.android-config;
+      };
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        TimeoutStartSec = 60;
+        TimeoutStartSec = 180;
       };
-      script = ''
-        ${lib.optionalString cfg.checkFiles ''
-          cd ${lib.escapeShellArg cfg.androidFiles}
-          sha256sum --check --quiet ${../pkgs/gpu/android-files.sha256}
-        ''}
-        ${builtins.readFile ./gpu-start.sh}
-      '';
+      script = builtins.readFile ./gpu.sh;
     };
 
+    # The GPU driver's fences, and the memory that the vendor's gralloc (dma_heap, or
+    # ion on the vendor's kernel) and Mesa's software renderer (udmabuf) ask for.
     services.udev.extraRules = ''
-      # The GPU driver's fences, and the memory that the vendor's gralloc and
-      # Mesa's software renderer ask for.
       KERNEL=="pvr_sync", GROUP="video", MODE="0660"
       KERNEL=="ion", GROUP="video", MODE="0660"
       KERNEL=="udmabuf", GROUP="video", MODE="0660"
       SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660"
     '';
 
-    # Programs draw with Mesa on the processor (docs/graphics.md, "Programs").
+    # Programs draw with Mesa on the processor (../docs/graphics.md, "Programs").
     hardware.graphics.enable = true;
   };
 }

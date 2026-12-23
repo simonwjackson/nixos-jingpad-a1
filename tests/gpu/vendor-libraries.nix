@@ -4,7 +4,7 @@
 #
 #   vendor-libraries DIRECTORY [RENDER_NODE]
 #
-# DIRECTORY has the files of pkgs/gpu/android-files.sha256. Any driver's render
+# DIRECTORY has the files of pkgs/gpu/files/android-files.sha256. Any driver's render
 # node will do.
 #
 # The files are not ours to publish. Take them from your own tablet.
@@ -35,8 +35,8 @@ writeShellApplication {
   text = ''
     files=$(realpath "$1")
     node=''${2:-/dev/dri/renderD128}
-    (cd "$files" && sha256sum --check --quiet ${../../pkgs/gpu/android-files.sha256})
-    echo "ok      $(wc -l < ${../../pkgs/gpu/android-files.sha256}) files with the known hashes"
+    (cd "$files" && sha256sum --check --quiet ${../../pkgs/gpu/files/android-files.sha256})
+    echo "ok      $(wc -l < ${../../pkgs/gpu/files/android-files.sha256}) files with the known hashes"
     # As modules/gpu.nix lays it out, with only these files: whatever else a
     # library wants is missing here.
     tablet() {
@@ -51,7 +51,7 @@ writeShellApplication {
         ${gpu.run}/bin/jingpad-gpu-run --force "$@"
     }
     libraries=()
-    while read -r _ file; do libraries+=("/$file"); done < ${../../pkgs/gpu/android-files.sha256}
+    while read -r _ file; do libraries+=("/$file"); done < ${../../pkgs/gpu/files/android-files.sha256}
     tablet ${load-android}/bin/load-android "''${libraries[@]}"
     tablet ${gpu.path-check}/bin/gpu-path-check --no-gpu /dev/null "$node"
   '';

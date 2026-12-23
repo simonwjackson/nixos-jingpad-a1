@@ -12,6 +12,7 @@ rec {
   gbm-gralloc = callPackage ./gbm-gralloc { inherit libhybris android-headers; };
   ion-on-dma-heaps = callPackage ./ion { };
   path-check = callPackage ./path-check { };
+  files = callPackage ./files { };
   # Two small text files where the vendor's libraries look for them:
   # /system/build.prop and /vendor/etc/powervr.ini.
   android-config = pkgs.runCommand "jingpad-android-config" { } ''

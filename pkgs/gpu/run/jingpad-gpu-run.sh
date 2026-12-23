@@ -8,7 +8,7 @@
 # --force leaves out the check that the GPU driver is up. A variable that is
 # set already keeps its value. docs/graphics.md says what each one is for.
 #
-# default.nix puts the values for @gbm@, @eglVendor@ and @ion@ here.
+# default.nix puts store paths in place of the marks between two @.
 
 mode=gpu
 force=

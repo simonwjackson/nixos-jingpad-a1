@@ -10,8 +10,6 @@
   outputs =
     { nixpkgs, ... }:
     {
-      packages.aarch64-linux = import ./pkgs/gpu { pkgs = nixpkgs.legacyPackages.aarch64-linux; };
-
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt;
     };
 }

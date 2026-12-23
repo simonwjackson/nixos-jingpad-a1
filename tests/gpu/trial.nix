@@ -11,8 +11,9 @@ let
     export GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm GBM_ALWAYS_SOFTWARE=1
     export DENIAL_NO_VULKAN=1 DENIAL_PLANES=off
     export LD_PRELOAD=${tools.limit-dumb}/lib/limit-dumb.so LIMIT_DUMB_MIB=24
-    case "$1" in
-      *denial-session) if [ -e /run/no-denial ]; then exec sleep 1000; fi ;;
+    case "$*" in
+      *denial-session*) if [ -e /run/no-denial ]; then exec sleep 1000; fi ;;
+      *gpu-path-check*) if [ -e /run/crash ]; then kill -SEGV $$; fi ;;
     esac
     exec ${tools.old-kernel}/bin/old-kernel "$@"
   '';
@@ -106,6 +107,11 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch /run/no-denial")
         trial("FAIL no frame", "--first-frame 10")
         machine.succeed("rm /run/no-denial")
+
+    with subtest("the graphics path crashes before Denial"):
+        machine.succeed("touch /run/crash")
+        trial("FAIL gpu-path-check: a crash")
+        machine.succeed("rm /run/crash")
 
     with subtest("somebody stops it"):
         trial("FAIL the trial was stopped", meanwhile="jingpad-denial-trial stop")

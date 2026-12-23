@@ -395,7 +395,7 @@ int main(int argc, char **argv)
 {
 	bool no_gpu = argc > 1 && !strcmp(argv[1], "--no-gpu");
 	double start, slowest = 0;
-	const int frames = 120;
+	int frames = 0;
 
 	argv += no_gpu;
 	argc -= no_gpu;
@@ -421,11 +421,11 @@ int main(int argc, char **argv)
 		build_program();
 		wait_fence(draw(0));
 		check_pixels();
-		start = now_ms();
-		for (int i = 0; i < frames; i++) {
+		/* As many as fit into 3 s, for a slow renderer too. */
+		for (start = now_ms(); frames < 120 && now_ms() - start < 3000; frames++) {
 			double frame = now_ms();
 
-			wait_fence(draw((float)i / frames));
+			wait_fence(draw(frames / 120.0f));
 			if (now_ms() - frame > slowest)
 				slowest = now_ms() - frame;
 		}

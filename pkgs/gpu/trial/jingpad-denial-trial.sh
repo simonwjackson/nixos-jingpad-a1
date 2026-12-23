@@ -167,7 +167,8 @@ run() {
   # shellcheck disable=SC2016
   if ! as_user GBM_DUMB_LOG=1 timeout 60 "$wrapper" sh -c \
     'exec gpu-path-check "$DENIAL_DRM_DEVICE" "$DENIAL_RENDER_DEVICE"' 2>&1 | tee "$logs/path-check.log"; then
-    result="FAIL gpu-path-check: $(grep -m1 FAIL "$logs/path-check.log")"
+    result="FAIL gpu-path-check: $(grep -m1 FAIL "$logs/path-check.log" ||
+      echo "a crash, or no end in 60 s, after: $(grep ^ok "$logs/path-check.log" | tail -1)")"
     say "$result"
     return 1
   fi

@@ -42,7 +42,7 @@ stdenv.mkDerivation {
     grep -qx 'vendor-egl: PASS' log
     runHook postCheck
   '';
-  # tests/gpu/vendor-libraries.sh uses this libhardware with the real EGL.
+  # The stand-ins, to look into a failure by hand.
   installPhase = ''
     install -Dm644 log $out/log
     install -Dm644 -t $out/lib libhardware.so libEGL_vendor.so

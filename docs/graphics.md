@@ -47,7 +47,7 @@ to a full display memory ("Display memory").
 | `gbm-gralloc` | GBM backend on the vendor's gralloc, for the GPU's node |
 | `libhybris` | libhybris at a fixed upstream commit, as a GLVND vendor, with six patches of our own |
 | `ion-on-dma-heaps` | `libion.so` for Android programs on a kernel without `/dev/ion` |
-| `files` | `jingpad-gpu-files`: takes the vendor's 48 libraries out of the tablet's own storage |
+| `files` | `jingpad-gpu-files`: takes the vendor's 31 GPU libraries out of the tablet's own storage |
 | `run` | `jingpad-gpu-run`: starts a program with the environment for all this |
 | `path-check` | `gpu-path-check`: walks the path step by step without taking the screen |
 | `denial/two-scanout-buffers.patch` | the patch for Denial |
@@ -59,7 +59,7 @@ hardware.jingpad-a1.gpu.enable = true;
 ```
 
 The service `jingpad-gpu` takes the vendor's libraries out of the partition
-`super` (the first time only, about 22 MB, checked by hash), links them to
+`super` (the first time only, 11 MB, checked by hash), links them to
 `/system/lib64` and `/vendor/lib64`, loads the kernel driver and starts its
 firmware. When something is missing, it fails and says what. The clock stays at
 384 MHz, the lowest step.
@@ -119,8 +119,8 @@ repository. Denial is 0.7.7, smithay is its pinned commit `24647fc8`.
 One hazard is not in any extension list. The vendor's libraries were built for
 bionic, which keeps values at fixed places behind the thread pointer. glibc keeps
 the program's own thread variables there. libhybris replaces the functions that
-would use these places. Upstream's list leaves four such functions in the 29
-libraries that Denial loads, our patch `bionic-thread-block` none
+would use these places. Upstream's list leaves four such functions in the 31
+libraries of the GPU path, our patch `bionic-thread-block` none
 (`tests/gpu/bionic-thread-block.py`). What stays is the stack guard at offset
 40, which the libraries only read. It must not change while one of their
 functions runs. In the `deniald` binary that we looked at, that place holds a
@@ -166,8 +166,9 @@ two more parts, and neither is here:
 
 - OpenGL: libhybris has a Wayland platform, and it needs the protocol
   `android_wlegl`, which Denial does not have.
-- Vulkan: the vendor's is 1.1.114 without `VK_KHR_swapchain`. It needs a layer that
-  adds one.
+- Vulkan: the vendor's driver is 1.1.114 without `VK_KHR_swapchain`, so it needs a
+  loader file for Linux and a layer that adds windows. Its libraries are not in the
+  list of `jingpad-gpu-files`.
 
 `CONFIG_UDMABUF=y` in the kernel is needed for `--software`: Mesa's software
 renderer makes native fences only with `/dev/udmabuf`, and Denial ends without
@@ -180,7 +181,7 @@ them.
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
 | @SMALL@ | the same with a limit on the display's memory | `vm-small-memory` |
 | `gpu-path-check` passes from the first step to the last | the same machine | `tests/gpu/vm.nix` |
-| All 48 vendor libraries load through our libhybris, with nothing else of Android there | an arm64 computer | `tests/gpu/vendor-libraries.nix` |
+| All 31 vendor libraries load through our libhybris, with nothing else of Android there | an arm64 computer | `tests/gpu/vendor-libraries.nix` |
 | The vendor's EGL opens a display for our GBM device, and ends with error `0x3001` and no crash, because that computer has no such GPU | the same | the same |
 | The EGL layer: functions, extensions, fences, errors | arm64, with a small stand-in for the vendor's library | `tests/gpu/android` |
 | The libraries come out of the stock system, and a wrong image gives an error | the stock ROM 1.0.0002.011 | `pkgs/gpu/files` |
@@ -316,7 +317,8 @@ Whether they fit is not known.
 | Part | Licence |
 |---|---|
 | Everything in `pkgs/gpu` that is not named below | MIT, as the repository |
-| libhybris, and our patches to it | Apache 2.0 |
+| libhybris | Apache 2.0, with parts under BSD, MIT and LGPL 2.1 |
+| Our patches to libhybris | as the file that each one changes |
 | Android headers, fetched and not copied | Apache 2.0 |
 | The patch for Denial | GPL 3.0 or later, as Denial's compositor |
 | The vendor's libraries and firmware | closed; not here. They come from your own tablet |

@@ -1,5 +1,9 @@
 # Small programs that the graphics tests run.
-{ stdenv, libdrm, libgbm }:
+{
+  stdenv,
+  libdrm,
+  libgbm,
+}:
 let
   program =
     name: source: libraries:

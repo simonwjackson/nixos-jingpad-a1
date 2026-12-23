@@ -20,7 +20,7 @@ in
       type = lib.types.externalPath;
       default = "/var/lib/jingpad/android";
       description = ''
-        Directory on the tablet for the vendor's GPU libraries (22 MB). They are not
+        Directory on the tablet for the vendor's GPU libraries (11 MB). They are not
         ours to publish. The first start takes them out of the tablet's own partition
         "super", which stays as it is. When that partition is empty, put them here
         yourself: `jingpad-gpu-files` takes them from an image too.

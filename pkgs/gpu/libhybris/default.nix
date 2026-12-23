@@ -68,7 +68,15 @@ stdenv.mkDerivation {
   meta = {
     description = "Runs Android GPU drivers in glibc programs, as an EGL vendor for GLVND";
     homepage = "https://github.com/libhybris/libhybris";
-    license = lib.licenses.asl20;
+    # Most files are Apache 2.0, Android's linker and C library parts are BSD, the EGL
+    # headers MIT, and the Wayland platform LGPL 2.1.
+    license = with lib.licenses; [
+      asl20
+      bsd2
+      bsd3
+      lgpl21Only
+      mit
+    ];
     platforms = [ "aarch64-linux" ];
   };
 }

@@ -1,6 +1,10 @@
 # Android 10 (API 29) headers for libhybris. Halium's repository skips API 29;
 # UBports has it.
-{ lib, stdenvNoCC, fetchzip }:
+{
+  lib,
+  stdenvNoCC,
+  fetchzip,
+}:
 stdenvNoCC.mkDerivation {
   pname = "android-headers";
   version = "10.0.0";

@@ -32,9 +32,9 @@ let
     exec > /tmp/denial-session.log 2>&1 # deniald itself logs to the journal
     case $(cat /run/denial-mode) in
       split)
-        ${lib.optionalString (displayMiB != null)
-          "export LD_PRELOAD=${tools.limit-dumb}/lib/limit-dumb.so LIMIT_DUMB_MIB=${toString displayMiB}"
-        }
+        ${lib.optionalString (
+          displayMiB != null
+        ) "export LD_PRELOAD=${tools.limit-dumb}/lib/limit-dumb.so LIMIT_DUMB_MIB=${toString displayMiB}"}
         export GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm
         export DENIAL_RENDER_DEVICE=/dev/dri/renderer GBM_ALWAYS_SOFTWARE=1
         exec ${denial}/bin/denial-session --no-xwayland

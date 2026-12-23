@@ -69,7 +69,14 @@ pkgs.runCommand "check-virtual-tablet"
       qemu
       tools.jingpad
     ];
-    passthru = { inherit system root modules f2fsAndroid; };
+    passthru = {
+      inherit
+        system
+        root
+        modules
+        f2fsAndroid
+        ;
+    };
     requiredSystemFeatures = [ "big-parallel" ];
   }
   ''

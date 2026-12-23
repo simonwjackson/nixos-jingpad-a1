@@ -188,20 +188,31 @@ in
 
   finished = {
     # The finished images against everything that U-Boot does.
-    finished-images = python "finished-images" (with pkgs; [
-      android-tools
-      dtc
-    ]) ''
-      check() { python3 ${../pkgs/boot-image/check.py} "$@" --overlay ${overlay} | tee -a $out; }
-      check ${mainline.rescue} recovery
-      check ${systems.example.config.system.build.jingpad-a1.bootImage} recovery
-      check ${systems.optionsOther.config.system.build.jingpad-a1.bootImage} boot
-    '';
+    finished-images =
+      python "finished-images"
+        (with pkgs; [
+          android-tools
+          dtc
+        ])
+        ''
+          check() { python3 ${../pkgs/boot-image/check.py} "$@" --overlay ${overlay} | tee -a $out; }
+          check ${mainline.rescue} recovery
+          check ${systems.example.config.system.build.jingpad-a1.bootImage} recovery
+          check ${systems.optionsOther.config.system.build.jingpad-a1.bootImage} boot
+        '';
     kernel-needs = import ./kernel-needs.nix {
       inherit pkgs;
       system = systems.example.config;
     };
     # The tablet as far as QEMU can be one: the rescue, the installation, NixOS, SSH.
-    virtual-tablet = import ./vm { inherit pkgs tabletPkgs parts tools; inherit (systems) example; };
+    virtual-tablet = import ./vm {
+      inherit
+        pkgs
+        tabletPkgs
+        parts
+        tools
+        ;
+      inherit (systems) example;
+    };
   };
 }

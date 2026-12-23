@@ -169,6 +169,9 @@ journalctl -b -p warning
 Android starts. So a system with a dark screen and no network never locks you out. To
 stay longer, run `systemctl stop jingpad-trial`.
 
+**After each start of Android** its own recovery is back in the partition. Your NixOS is
+still there. To start it again, do steps 6 and 7, and then this one.
+
 The first picture has its own steps: [the screen](recovery.md#the-screen).
 
 ## 11. Let NixOS start by itself

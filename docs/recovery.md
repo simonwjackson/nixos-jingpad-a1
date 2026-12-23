@@ -64,7 +64,7 @@ you want the log.
 
 **Nobody has seen a picture with this kernel.** In the tests the display controller sent
 49.57 pictures per second and the panel answered, with the backlight at 0. After the one
-start from the power button the display driver stopped in the middle: a supply of the
+start by the bootloader the display driver stopped in the middle: a supply of the
 panel did not switch off. The repair is in this repository and has not run since.
 
 The panel is an OLED. It keeps a picture that stands still for hours. So the driver

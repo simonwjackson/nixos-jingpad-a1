@@ -24,10 +24,9 @@ change, and Android can stay on the tablet.
 > **Nobody has used this as their system yet.**
 >
 > - The drivers have passed their checks on one tablet, in test runs of 12 to 70
->   minutes. Those runs did not begin at the power button: the vendor's kernel started
->   first and then handed over to this one.
-> - From the power button this kernel has started **once**. SSH came up over the USB
->   cable. The screen did not start.
+>   minutes. In those runs the vendor's kernel started first and then handed over to this one.
+> - The tablet's bootloader has started this kernel **once**, in a restart and not from
+>   power off. SSH came up over the USB cable. The screen did not start.
 > - **Nobody has seen a picture.** Every test ran with the backlight off.
 > - The images that this repository builds have not run on a tablet. The programs that
 >   install NixOS have not either.
@@ -62,7 +61,7 @@ that a person used it. [docs/hardware.md](docs/hardware.md) has the numbers.
 
 | State | Hardware |
 | --- | --- |
-| ✅ Ran after a start from the power button, once | Storage (read-only), USB network and serial port, SSH, PMIC watchdog |
+| ✅ Ran after a start by the bootloader, once | Storage (read-only), USB network and serial port, SSH, PMIC watchdog |
 | 🧪 Passes its checks after a handover from the vendor's kernel | Display timing, Wi-Fi, Bluetooth, touchscreen and pen inputs, battery gauge, buttons, writable root |
 | 🧪 The same | GPU: sway has drawn with it on this tablet. Denial through this repository's packages has not been tried on the tablet yet ([graphics](docs/graphics.md)) |
 | 🧪 The same, and it cannot work without the vendor's kernel yet | Accelerometer, light and proximity sensors, turning the picture |

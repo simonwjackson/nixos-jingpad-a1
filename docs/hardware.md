@@ -3,17 +3,17 @@
 One tablet, with the ROM `1.0.0002.011`, gave all of these results, in November 2026.
 "Passed" means that a program measured it. When a person used a part, it says so.
 
-**How the runs went.** The vendor's 4.14 kernel started from the power button, set the
-hardware up, and started Linux 7.3.6 with kexec. That system ran for 12 minutes, or for
+**How the runs went.** The vendor's 4.14 kernel started first, set the hardware
+up, and started Linux 7.3.6 with kexec. That system ran for 12 minutes, or for
 up to 70 minutes, with checks, and then restarted. So this kernel mostly found hardware
-that was already awake. A start from the power button leaves more to do, and it happened
-once.
+that was already awake. A start by the bootloader leaves more to do. It happened once, in
+a restart. **Nobody has started this kernel on a tablet that was off.**
 
-## After a start from the power button (once)
+## After a start by the bootloader (once)
 
 | Part | Result |
 | --- | --- |
-| Bootloader to Linux | The overlay went in, the time bomb was armed at the first moment |
+| Bootloader to Linux | The vendor's system restarted the tablet into the partition `recovery`. The overlay went in, the time bomb was armed at the first moment |
 | USB | The network card was on the computer after 20 seconds |
 | NixOS, read-only from the root file, and SSH | after 29 seconds |
 | Display | **Stopped.** The driver turned the picture of the bootloader off, and then the supply of the panel did not switch off. It gave up, as it should. The cause was found by reading: the bootloader leaves an I2C controller in another state. The repair is in this kernel and passed after a handover |

@@ -142,5 +142,7 @@ in
         source
         dtb
         ;
+      # One tree for every start. The rescue image of 7.3.6 has a smaller one.
+      minimalDtb = dtb;
     };
   })

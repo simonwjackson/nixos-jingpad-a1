@@ -13,7 +13,10 @@
     inherit (mainline) kernel;
   },
   # Units that may fail, because QEMU does not have their hardware.
-  mayFail ? [ "jingpad-wireless.service" ],
+  mayFail ? [
+    "jingpad-touch.service"
+    "jingpad-wireless.service"
+  ],
 }:
 let
   inherit (pkgs) lib;

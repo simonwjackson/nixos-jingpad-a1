@@ -222,8 +222,10 @@ start() {
     echo "nobody is logged in on tty1: set TRIAL_USER" >&2
     exit 1
   fi
-  # Before anything ends: are the devices there?
-  "$wrapper" true
+  # Before anything ends: are the devices there? The first open of the GPU starts its
+  # firmware, and on the vendor's kernel nobody may read the GPU's status before that.
+  # shellcheck disable=SC2016
+  "$wrapper" sh -c ': < "$DENIAL_DRM_DEVICE" && : <> "$DENIAL_RENDER_DEVICE"'
   logs=/var/log/jingpad-denial-trial/$(date +%Y%m%d-%H%M%S)
   mkdir -p "$logs" "$state"
   ln -sfnT "$logs" /var/log/jingpad-denial-trial/last

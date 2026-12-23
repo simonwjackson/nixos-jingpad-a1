@@ -20,6 +20,7 @@
 let
   inherit (pkgs) lib;
   tools = pkgs.callPackage ./tools.nix { };
+  path-check = pkgs.callPackage ../../pkgs/gpu/path-check { };
   # The test writes the mode (split or software) to /run/denial-mode and restarts tty1.
   session = pkgs.writeShellScript "denial-test-session" ''
     mkdir -p ~/.config/denial
@@ -164,6 +165,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the GBM backend"):
         print(machine.succeed("GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm gbm-contract /dev/dri/display 2>&1"))
+
+    with subtest("each step of the path without a compositor"):
+        print(machine.succeed("GBM_ALWAYS_SOFTWARE=1 GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm ${path-check}/bin/gpu-path-check /dev/dri/display /dev/dri/renderer 2>&1"))
 
     with subtest("Denial through the GBM backend"):
         journal = denial("split")

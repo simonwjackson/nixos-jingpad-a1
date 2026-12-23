@@ -6,10 +6,17 @@
   parts,
   tools,
   example,
+  # The images and the drivers under test.
+  mainline ? parts.mainline { },
+  modules ? import ./modules.nix {
+    inherit pkgs;
+    inherit (mainline) kernel;
+  },
+  # Units that may fail, because QEMU does not have their hardware.
+  mayFail ? [ "jingpad-wireless.service" ],
 }:
 let
   inherit (pkgs) lib;
-  mainline = parts.mainline { };
   # Made for this test and never written down.
   key = pkgs.runCommand "jingpad-a1-test-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
     mkdir $out
@@ -35,9 +42,10 @@ let
   # What Android 10 has: make_f2fs is f2fs-tools 1.13, with -g android.
   f2fsAndroid = pkgs.f2fs-tools.overrideAttrs (old: {
     version = "1.13.0";
-    src = pkgs.fetchzip {
-      url = "https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git/snapshot/f2fs-tools-1.13.0.tar.gz";
-      sha256 = "0h6wincsvg6s232ajxblg66r5nx87v00a4w7xkbxgbl1qyny477j";
+    src = pkgs.fetchgit {
+      url = "https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git";
+      tag = "v1.13.0";
+      hash = "sha256-8hzirceBrtfX7IcTBcA+qNuSjXl0danEENq8rZmN3EA=";
     };
     patches = [ ];
     buildInputs = with pkgs; [
@@ -48,10 +56,6 @@ let
       NIX_CFLAGS_COMPILE = "-std=gnu11 -Wno-error";
     };
   });
-  modules = import ./modules.nix {
-    inherit pkgs;
-    inherit (mainline) kernel;
-  };
 in
 pkgs.runCommand "check-virtual-tablet"
   {
@@ -65,14 +69,15 @@ pkgs.runCommand "check-virtual-tablet"
       qemu
       tools.jingpad
     ];
-    passthru = { inherit system root modules; };
+    passthru = { inherit system root modules f2fsAndroid; };
     requiredSystemFeatures = [ "big-parallel" ];
   }
   ''
     install -m600 ${key}/id id
     timeout 7200 python3 ${./run.py} --rescue ${mainline.rescue} --image ${build.bootImage} --root ${root} \
       --key id --modules ${modules} --busybox ${tabletPkgs.pkgsStatic.busybox}/bin/busybox \
-      --vm-init ${./vm-init} --f2fs-android ${f2fsAndroid}/bin --f2fs ${pkgs.f2fs-tools}/bin
+      --vm-init ${./vm-init} --f2fs-android ${f2fsAndroid}/bin --f2fs ${pkgs.f2fs-tools}/bin \
+      --may-fail ${lib.escapeShellArg (lib.concatStringsSep " " mayFail)}
     mkdir $out
     cp *.log $out/
   ''

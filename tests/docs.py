@@ -75,8 +75,9 @@ for module in (ROOT / "modules").glob("*.nix"):
 options -= {"kernel", "build", "boot.deviceTreeStrings"}
 every("docs/scope.md", "option", sorted(options))
 
-checks = re.findall(r"^    (?:inherit \(deviceTrees\) )?([a-z][a-z-]+)(?: =|;)", (ROOT / "tests/default.nix").read_text(), flags=re.M)
-every("docs/contributing.md", "check", sorted(set(checks) - {"nativeBuildInputs", "inherit"}))
+tests = (ROOT / "tests/default.nix").read_text()
+checks = re.findall(r"^    (?:inherit \(deviceTrees\) )?([a-z][a-z-]+)(?: =|;)", tests, flags=re.M)
+every("docs/contributing.md", "check", sorted(set(checks) - {"fileset"}))
 patches = [p.stem for p in (ROOT / "pkgs/kernel/patches").glob("*.patch")]
 every("docs/kernel.md", "patch", sorted(p[5:] for p in patches))
 

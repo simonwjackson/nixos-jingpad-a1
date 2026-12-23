@@ -1,0 +1,90 @@
+# How the tablet starts
+
+```
+Power ─ bootloader (Unisoc U-Boot) ─┬─ boot      Android, or NixOS
+                                    └─ recovery  the rescue, or NixOS
+             Linux ─ /init ─┬─ the file /data/jingpad/root.img ─ NixOS
+                            └─ the rescue
+```
+
+## The bootloader
+
+It is Unisoc's U-Boot in the tablet's flash. Nothing here replaces it. These facts come
+from reading its code in the ROM `1.0.0002.011`. Those with a ✅ were also seen on the
+tablet.
+
+| Fact | Consequence here |
+| --- | --- |
+| ✅ An unlocked bootloader starts an image without checking the signature | The images are signed all the same, with the keys of the ROM, which are public |
+| ✅ It copies the kernel to `0x80080000` and does not unpack it | The kernel must be raw, and with everything it must fit into 40 MiB (`recovery`) or 35 MiB (`boot`) |
+| The device tree goes to `0x85400000`, the ramdisk to `0x85500000` | `check.py` compares every end with the next beginning |
+| ✅ It ignores the command line in the image | The command line is in the device tree, `/chosen/bootargs`. U-Boot adds about 950 bytes |
+| ✅ It puts the overlay from the partition `dtbo` over the device tree | Our device trees have the eight names that the overlay asks for. Without one of them U-Boot destroys the device tree and starts the kernel all the same, which then hangs before the time bomb |
+| A command `boot-recovery` in the partition `misc` makes every start a recovery start, and no key changes that | `/init` removes it, as Android's recovery does |
+| `fastboot boot` does not start the image that it gets | An image must be written before it can start |
+| ✅ Android's `fastboot` program hangs with it | `tools/jingpad/fastboot.py` sends the few commands itself |
+
+`pkgs/boot-image/check.py` knows all of this and refuses an image that breaks a rule. It
+runs in the build, before each write from the computer, and in the tests. With
+`--overlay dtbo.img` it also puts the real overlay over the device tree. The overlay is
+JingLing's, so it is not in this repository. The tests have one of their own with the
+same names.
+
+## The two images
+
+| | Rescue image | Image of a system |
+| --- | --- | --- |
+| Build | `.#rescue-image` | `system.build.jingpad-a1.bootImage` |
+| Device tree | `ud710-jingpad-a1-minimal`: the parts that ran in the one start from U-Boot | `ud710-jingpad-a1`: everything |
+| Starts | the rescue | NixOS, and the rescue when that fails |
+
+Both have the same kernel and the same ramdisk.
+
+## The ramdisk
+
+`device/init` is the first program. It does these things in this order:
+
+1. **USB.** It makes a network card and a serial port, and gives the tablet the address
+   `172.16.42.1`. It does not wait for the storage, the screen or udev.
+2. It waits up to 20 seconds for the storage.
+3. It removes `boot-recovery` from `misc`.
+4. It makes every partition except the data partition read-only
+   ([storage](storage.md#the-partitions)).
+5. It starts NixOS from the root file, or stays as the rescue.
+
+Before it starts NixOS it writes a mark on the root. NixOS takes it away when SSH runs.
+If the mark is still there at the next start, the ramdisk stays in the rescue. So a
+system that cannot be reached does not start twice.
+
+The USB network stays up during the change to NixOS. The service `jingpad-usb` only looks
+at it, and makes it again when it is gone.
+
+## The time bomb and the watchdog
+
+The power chip (PMIC) has a watchdog that resets the whole tablet. Three parts use it:
+
+| Who | When | How long |
+| --- | --- | --- |
+| `jp.bomb=120` on the command line | Linux arms it while it reads its first words, before any driver | 120 seconds |
+| the rescue | feeds it while it runs | |
+| systemd in NixOS | takes it over and feeds it (`RuntimeWatchdogSec`) | 60 seconds without food end in a reset |
+
+After such a reset the bootloader starts the partition `boot`. While that has Android, a
+kernel that hangs costs you two minutes and not the tablet.
+
+The bomb was seen to reset the tablet, and systemd was seen to feed it, both after a
+handover from the vendor's kernel. In the one start from U-Boot the kernel armed it, and
+nothing had to go wrong.
+
+`trial.enable` is the third net: 30 minutes after its start NixOS restarts, unless you
+stop `jingpad-trial.service`.
+
+**What these nets do not catch:** a hang before the first words (a wrong device tree), a
+partition with a broken image that the bootloader refuses, and an empty battery.
+
+## The command line
+
+`pkgs/default.nix` has the words that every start needs, with the reason for each. Add
+yours with `boot.kernelParams`. They are part of the boot image, so a change needs
+`jingpad-write-boot-image`. `check.py` refuses an image without the time bomb or without
+the limit for the panel.

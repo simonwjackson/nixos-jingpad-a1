@@ -244,8 +244,7 @@ def look_at_nixos(m, first):
     print(f"{m.name}: SSH over the USB network after {int(time.monotonic() - m.start)} seconds", flush=True)
     m.ssh("systemctl is-system-running --wait; systemctl --failed --no-legend --plain", check=False)
     failed = {line.split()[0] for line in m.ssh("systemctl --failed --no-legend --plain", check=False).splitlines()}
-    # QEMU has no Wi-Fi chip. Everything else must be well.
-    assert failed <= {"jingpad-wireless.service"}, failed
+    assert failed <= set(m.a.may_fail.split()), failed
     root = m.ssh("findmnt -n -o SOURCE,FSTYPE,OPTIONS /")
     assert re.match(r"/dev/(dm-0|mapper/\S+|root) +ext4 +rw,", root), root
     assert int(m.ssh("df --output=size -BM / | tail -n 1").strip(" M\n")) > 5000
@@ -291,7 +290,7 @@ def remove(a, disk):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("rescue", "image", "root", "key", "modules", "busybox", "vm-init", "f2fs-android", "f2fs"):
+    for name in ("rescue", "image", "root", "key", "modules", "busybox", "vm-init", "f2fs-android", "f2fs", "may-fail"):
         parser.add_argument(f"--{name}", required=True)
     a = parser.parse_args()
     disk = make_disk(a)

@@ -13,7 +13,8 @@ then finds two old buffers and takes three again.
 ---
  compositor/kms/src/kms_state.rs               | 35 ++++++++++++++++---
  .../flutter_runtime/output_pipeline.rs        |  2 +-
- 2 files changed, 32 insertions(+), 5 deletions(-)
+ .../flutter_runtime/renderer/handler.rs       |  4 +--
+ 3 files changed, 34 insertions(+), 7 deletions(-)
 
 diff --git a/compositor/kms/src/kms_state.rs b/compositor/kms/src/kms_state.rs
 index e2ea4c4..aa38b32 100644
@@ -96,3 +97,28 @@ index b79a8ec..cc4421d 100644
                  || descriptor
                      .framebuffers
                      .iter()
+diff --git a/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs b/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
+index bcbfee8..cda5ce7 100644
+--- a/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
++++ b/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
+@@ -366,7 +366,7 @@ impl FlutterGlHandler {
+                     framebuffers,
+                 ));
+             }
+-            if all_imported && targets.len() >= 3 {
++            if all_imported && targets.len() >= crate::kms_state::MIN_SCANOUT_BUFFERS {
+                 zero_egl_vulkan = true;
+             } else {
+                 targets.clear();
+@@ -783,7 +783,7 @@ impl FlutterGlHandler {
+             }
+             raw_render.unbind()?;
+ 
+-            if targets.len() < 3 {
++            if targets.len() < crate::kms_state::MIN_SCANOUT_BUFFERS {
+                 // SAFETY: Flutter does not own this context yet.
+                 unsafe { raw_render.make_current()? };
+                 destroy_shader_blit(gl, &mut shader_blit);
+-- 
+2.53.0
+

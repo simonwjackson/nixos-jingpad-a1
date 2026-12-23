@@ -89,11 +89,15 @@ let
   twoBuffers = ''
     with subtest("the shell goes on with two buffers"):
         assert "no room for the whole output pool" in journal
-        shown = set()
-        for _ in range(40):
-            shown.update(machine.succeed("grep -o 'fb=[0-9]*' /sys/kernel/debug/dri/vkms/state").split())
-        print("framebuffers on the display:", shown)
-        assert len(shown - {"fb=0"}) == 2, "the two buffers take turns"
+        # A still screen draws nothing, so let a program move something.
+        machine.succeed("systemd-run --user -M tablet@ --setenv=WAYLAND_DISPLAY=wayland-1 --unit=gears ${pkgs.mesa-demos}/bin/es2gears_wayland")
+        machine.sleep(3) # the shell turns the screen off after 30 s
+        shown = machine.succeed("for i in $(seq 60); do grep -m1 'fb=' /sys/kernel/debug/dri/vkms/state; sleep 0.02; done").split()
+        changes = sum(1 for old, new in zip(shown, shown[1:]) if old != new)
+        print("framebuffers on the display:", set(shown), "changes in 60 looks:", changes)
+        shoot("two-buffers")
+        print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=gears.service"))
+        assert len(set(shown)) == 2 and changes > 20, "the two buffers take turns"
         machine.succeed("pgrep -x deniald")
         machine.fail("journalctl -b --no-pager -o cat -t deniald | grep -e panicked -e 'ERROR deniald'")
   '';

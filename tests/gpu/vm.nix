@@ -26,12 +26,19 @@ let
     export DENIAL_DRM_DEVICE=/dev/dri/display
     exec > /tmp/denial-session.log 2>&1 # deniald itself logs to the journal
     case $(cat /run/denial-mode) in
-      split)
+      split | split-64M)
+        if [ "$(cat /run/denial-mode)" = split-64M ]; then
+          export LD_PRELOAD=${tools.limit-dumb}/lib/limit-dumb.so LIMIT_DUMB_MIB=64
+        fi
         export GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm
         export DENIAL_RENDER_DEVICE=/dev/dri/renderer GBM_ALWAYS_SOFTWARE=1
         exec ${denial}/bin/denial-session --no-xwayland
         ;;
-      software) # one device, Mesa's own GBM on it
+      software)
+        # One device and Mesa's own GBM. --software-rendering alone names a
+        # driver, and Mesa then wants a render node beside a display-only
+        # device; GBM_ALWAYS_SOFTWARE does not.
+        export DENIAL_RENDER_DEVICE=/dev/dri/display GBM_ALWAYS_SOFTWARE=1
         exec ${denial}/bin/denial-session --no-xwayland --software-rendering
         ;;
     esac
@@ -80,7 +87,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       tools.gbm-contract
       tools.kms-shot
-      pkgs.libdrm
+      pkgs.acl
       pkgs.netpbm
       pkgs.xwayland # denial-session wants to find it, also with --no-xwayland
     ];
@@ -89,8 +96,6 @@ pkgs.testers.runNixOSTest {
     fonts.packages = [ pkgs.dejavu_fonts ];
   };
   testScript = ''
-    import re
-
     def keep(name, command):
         machine.succeed(f"{command} > /tmp/{name} 2>&1")
         machine.copy_from_machine(f"/tmp/{name}")
@@ -118,8 +123,43 @@ pkgs.testers.runNixOSTest {
         print(machine.succeed("GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm gbm-contract /dev/dri/display 2>&1"))
 
     with subtest("Denial through the GBM backend"):
-        log = denial("split")
-        assert len(re.findall("gbm-dumb: 1512x2072 XR24", log)) == 3, "three scanout buffers from gbm-dumb"
-        assert "scene imported output-local scanout directly" in log
+        journal = denial("split")
+        assert "now 3 buffers 35.9 MiB" in journal and "now 4 buffers" not in journal
+        assert "scene imported output-local scanout directly" in journal
+
+    def buffers():
+        journal = machine.succeed("journalctl -b --no-pager -o cat -t deniald | grep -v audit")
+        lines = [line for line in journal.splitlines() if "gbm-dumb" in line or "topology" in line or "reconfig" in line]
+        print("\n".join(line[:300] for line in lines[-14:]))
+        return lines
+
+    # The JingPad's display memory holds five such buffers.
+    with subtest("buffers in use when the screens are configured again"):
+        machine.succeed("pkill -USR2 -x deniald")
+        machine.sleep(10)
+        buffers()
+
+    with subtest("the same with the JingPad's 64 MiB"):
+        denial("split-64M")
+        machine.succeed("pkill -USR2 -x deniald")
+        machine.sleep(10)
+        buffers()
+        machine.succeed("pgrep -x deniald; kms-shot /dev/dri/display /tmp/after-usr2.ppm; pnmtopng /tmp/after-usr2.ppm > /tmp/after-usr2.png")
+        machine.copy_from_machine("/tmp/after-usr2.png")
+
+    with subtest("another virtual terminal and back, with 64 MiB"):
+        machine.succeed("chvt 2; sleep 5; chvt 1; sleep 15")
+        buffers()
+        machine.succeed("pgrep -x deniald; kms-shot /dev/dri/display /tmp/after-vt.ppm; pnmtopng /tmp/after-vt.ppm > /tmp/after-vt.png")
+        machine.copy_from_machine("/tmp/after-vt.png")
+
+    with subtest("Denial with Mesa's software renderer on the display device"):
+        denial("software")
+
+    with subtest("the same without /dev/udmabuf, as on a kernel without CONFIG_UDMABUF"):
+        machine.succeed("chmod 0 /dev/udmabuf; setfacl -b /dev/udmabuf")
+        machine.succeed("echo software > /run/denial-mode; systemctl restart getty@tty1")
+        machine.sleep(25)
+        print(machine.execute("cat /tmp/denial-session.log; journalctl -b --no-pager -o cat -t deniald --since '-25s' | grep -v -e audit -e IMPORTANT | tail -60")[1])
   '';
 }

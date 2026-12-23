@@ -20,4 +20,14 @@ in
 {
   gbm-contract = program "gbm-contract" ./gbm-contract.c "-lgbm -ldrm";
   kms-shot = program "kms-shot" ./kms-shot.c "-ldrm";
+  limit-dumb = stdenv.mkDerivation {
+    name = "limit-dumb";
+    dontUnpack = true;
+    buildInputs = [ libdrm ];
+    buildPhase = ''
+      $CC -std=gnu17 -O2 -Wall -Wextra -Werror -fPIC -shared -I${libdrm.dev}/include/libdrm \
+        -o limit-dumb.so ${./limit-dumb.c}
+    '';
+    installPhase = "install -Dm755 -t $out/lib limit-dumb.so";
+  };
 }

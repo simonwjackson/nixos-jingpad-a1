@@ -9,7 +9,8 @@
  *
  * It allocates and exports. It does not draw, so it has no gbm_surface.
  *
- * GBM_DUMB_LOG=1 writes one line for each buffer to stderr.
+ * GBM_DUMB_LOG=1 writes a line to stderr when a buffer comes or goes, with the
+ * memory in use after it.
  */
 #include <drm_fourcc.h>
 #include <drm_mode.h>
@@ -44,12 +45,16 @@ struct dumb_device {
 	pthread_mutex_t lock;
 	struct handle_ref *handles;
 	bool log;
+	/* Of the buffers that this device allocated, not of imports. */
+	unsigned int live;
+	uint64_t live_bytes;
 };
 
 struct dumb_bo {
 	struct gbm_bo base;
 	uint32_t offset;
 	uint64_t size;
+	bool allocated;
 };
 
 struct dumb_map {
@@ -169,6 +174,20 @@ static struct gbm_bo *new_bo(struct dumb_device *dev, uint32_t handle, uint32_t 
 	return &bo->base;
 }
 
+/* With the device's lock held. */
+static void account(struct dumb_device *dev, const struct gbm_bo *bo, int change)
+{
+	uint64_t size = ((const struct dumb_bo *)bo)->size;
+
+	dev->live += change;
+	dev->live_bytes += change > 0 ? size : -size;
+	if (dev->log)
+		fprintf(stderr, "gbm-dumb: %s %ux%u %.4s stride %u handle %u, now %u buffers %.1f MiB\n",
+			change > 0 ? "new" : "end", bo->v0.width, bo->v0.height,
+			(const char *)&bo->v0.format, bo->v0.stride, bo->v0.handle.u32, dev->live,
+			dev->live_bytes / 1048576.0);
+}
+
 static bool linear_allowed(const uint64_t *modifiers, unsigned int count)
 {
 	if (!count)
@@ -200,18 +219,19 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm, uint32_t width, uint32_t
 		int error = errno;
 
 		/* On the JingPad this is the end of the 64 MiB scanout memory. */
-		fprintf(stderr, "gbm-dumb: no %ux%u %.4s buffer: %s\n", width, height,
-			(const char *)&format, strerror(error));
+		fprintf(stderr, "gbm-dumb: no %ux%u %.4s buffer beside %u with %.1f MiB: %s\n",
+			width, height, (const char *)&format, dev->live,
+			dev->live_bytes / 1048576.0, strerror(error));
 		errno = error;
 		return NULL;
 	}
 	pthread_mutex_lock(&dev->lock);
 	bo = new_bo(dev, create.handle, width, height, format, create.pitch, 0, create.size);
+	if (bo) {
+		dumb_bo(bo)->allocated = true;
+		account(dev, bo, 1);
+	}
 	pthread_mutex_unlock(&dev->lock);
-	if (bo && dev->log)
-		fprintf(stderr, "gbm-dumb: %ux%u %.4s stride %u size %llu handle %u\n", width,
-			height, (const char *)&format, create.pitch,
-			(unsigned long long)create.size, create.handle);
 	return bo;
 }
 
@@ -374,6 +394,8 @@ static void bo_destroy(struct gbm_bo *bo)
 	struct dumb_device *dev = dumb_device(bo->gbm);
 
 	pthread_mutex_lock(&dev->lock);
+	if (dumb_bo(bo)->allocated)
+		account(dev, bo, -1);
 	handle_put(dev, bo->v0.handle.u32);
 	pthread_mutex_unlock(&dev->lock);
 	free(bo);

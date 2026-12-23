@@ -1,0 +1,5 @@
+# JingLing JingPad A1
+name='JingLing JingPad A1'
+vendor=sprd
+soc=ud710
+boot=android-v2

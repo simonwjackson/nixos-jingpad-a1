@@ -1,0 +1,65 @@
+From 0316d2b0a3f0c5dc3fedae5a97ce609d7167f5bf Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] gpio: eic-sprd: support the six asynchronous banks of the
+ UD710
+
+The driver stops at three banks of eight lines. The keyboard dock of the
+JingPad A1 is on line 31, in the fourth. Map as many banks as "ngpios" asks
+for, on "sprd,roc1-eic-async" only; every other controller keeps three.
+---
+ drivers/gpio/gpio-eic-sprd.c | 26 +++++++++++++++-----------
+ 1 file changed, 15 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpio/gpio-eic-sprd.c b/drivers/gpio/gpio-eic-sprd.c
+index 3b7ebcf..13f96e5 100644
+--- a/drivers/gpio/gpio-eic-sprd.c
++++ b/drivers/gpio/gpio-eic-sprd.c
+@@ -51,10 +51,10 @@
+ #define SPRD_EIC_SYNC_DATA		0x1c
+ 
+ /*
+- * The digital-chip EIC controller can support maximum 3 banks, and each bank
+- * contains 8 EICs.
++ * The digital-chip EIC controller can support maximum 3 banks, 6 on the UD710,
++ * and each bank contains 8 EICs.
+  */
+-#define SPRD_EIC_MAX_BANK		3
++#define SPRD_EIC_MAX_BANK		6
+ #define SPRD_EIC_PER_BANK_NR		8
+ #define SPRD_EIC_DATA_MASK		GENMASK(7, 0)
+ #define SPRD_EIC_BIT(x)			((x) & (SPRD_EIC_PER_BANK_NR - 1))
+@@ -615,7 +615,8 @@ static int sprd_eic_probe(struct platform_device *pdev)
+ 	struct gpio_irq_chip *irq;
+ 	struct sprd_eic *sprd_eic;
+ 	struct resource *res;
+-	u16 num_banks = 0;
++	u32 lines;
++	u16 num_banks = 0, banks = 3;
+ 	int ret, i;
+ 
+ 	pdata = device_get_match_data(dev);
+@@ -635,13 +636,16 @@ static int sprd_eic_probe(struct platform_device *pdev)
+ 	if (sprd_eic->irq < 0)
+ 		return sprd_eic->irq;
+ 
+-	for (i = 0; i < SPRD_EIC_MAX_BANK; i++) {
+-		/*
+-		 * We can have maximum 3 banks EICs, and each EIC has
+-		 * its own base address. But some platform maybe only
+-		 * have one bank EIC, thus base[1] and base[2] can be
+-		 * optional.
+-		 */
++	/* UD710 has six register resources; map only the requested banks. */
++	if (of_device_is_compatible(dev->of_node, "sprd,roc1-eic-async") &&
++	    !device_property_read_u32(dev, "ngpios", &lines)) {
++		if (!lines || lines > SPRD_EIC_PER_BANK_NR * SPRD_EIC_MAX_BANK ||
++		    lines % SPRD_EIC_PER_BANK_NR)
++			return -EINVAL;
++		banks = lines / SPRD_EIC_PER_BANK_NR;
++	}
++
++	for (i = 0; i < banks; i++) {
+ 		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
+ 		if (!res)
+ 			break;

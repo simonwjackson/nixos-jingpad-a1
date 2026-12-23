@@ -1,0 +1,25 @@
+# The vendor's kernel has turned the display off, armed the PMIC watchdog for 120 s
+# and called kexec.
+
+# Panel in reset, its supplies off, VDDLDO1 off.
+mmio 32070188 1004
+mmio 32070208 300
+mmio 32070408 a00
+pmic 1a00 1
+# It also turns VDDEMMCCORE, the supply of the flash, off on its way out: the first
+# kexec tests found the flash in its boot ROM until the new kernel turned it on.
+pmic 19a0 1
+# The I2C controller as the vendor's driver sets it up.
+mmio 32370000 107
+mmio 32370020 c0012
+mmio 32370028 f
+mmio 32370030 30
+mmio 32370034 64
+# The watchdog: 120 s, running, reset enabled, locked, mode "normal".
+pmic 1bac 40
+pmic 1808 4
+pmic 1810 4
+pmic 44 3c
+pmic 40 0
+pmic 48 e
+pmic 60 1aae

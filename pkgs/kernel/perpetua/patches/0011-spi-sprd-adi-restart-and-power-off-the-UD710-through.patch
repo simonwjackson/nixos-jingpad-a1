@@ -1,0 +1,169 @@
+From c290fa3f72bed6d77e60fa47ca221f3a6d974542 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] spi: sprd-adi: restart and power off the UD710 through its
+ PMIC
+
+The vendor kernel never calls PSCI for either, and the firmware has no
+handler for them. Register both ahead of PSCI. A restart sets the reset
+reason that the bootloader reads (normal, recovery and so on) and lets the
+PMIC watchdog run out. Power-off stops that watchdog first, so that it
+cannot start the tablet again, and resets the tablet when the power is
+still there after five seconds.
+
+The reset reason is never set to "watchdog". The bootloader then follows
+its crash dump path, which reads a structure in memory that only the vendor
+kernel keeps valid.
+---
+ drivers/spi/spi-sprd-adi.c | 103 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 102 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
+index a6baaf0..08b1030 100644
+--- a/drivers/spi/spi-sprd-adi.c
++++ b/drivers/spi/spi-sprd-adi.c
+@@ -106,6 +106,19 @@
+ #define PMIC_CLK_EN			0xc18
+ #define PMIC_WDG_BASE			0x80
+ 
++/* SC2730 PMIC of the UD710, from the vendor spi-sprd-adi.c and sc27xx-poweroff.c */
++#define SC2730_RST_STATUS		0x1bac
++#define SC2730_MODULE_EN		0x1808
++#define SC2730_CLK_EN			0x1810
++#define SC2730_WDG_BASE			0x40
++#define SC2730_PWR_PD_HW		0x1820
++#define SC2730_PWR_OFF_EN		BIT(0)
++
++/* REG_ADI_GSSI_CFG1 clock divider, as the vendor power-off: 26 MHz / 0xff */
++#define GSSI_CFG1_CLK_DIV_MASK		GENMASK(9, 2)
++#define GSSI_CFG1_CLK_DIV_101K		(0xff << 2)
++#define SC2730_POWER_OFF_TRY_MS		5000
++
+ /* Definition of PMIC reset status register */
+ #define HWRST_STATUS_SECURITY		0x02
+ #define HWRST_STATUS_RECOVERY		0x20
+@@ -139,6 +152,8 @@ struct sprd_adi_data {
+ 	u32 slave_addr_size;
+ 	int (*read_check)(u32 val, u32 reg);
+ 	int (*restart)(struct sys_off_data *data);
++	int (*power_off)(struct sys_off_data *data);
++	int sys_off_prio;
+ 	void (*wdg_rst)(void *p);
+ };
+ 
+@@ -456,6 +471,60 @@ static int sprd_adi_restart_sc9860(struct sys_off_data *data)
+ 	return sprd_adi_restart(data->cb_data, data->mode, data->cmd, &wdg);
+ }
+ 
++static const struct sprd_adi_wdg sc2730_wdg = {
++	.base = SC2730_WDG_BASE,
++	.rst_sts = SC2730_RST_STATUS,
++	.wdg_en = SC2730_MODULE_EN,
++	.wdg_clk = SC2730_CLK_EN,
++};
++
++static int sprd_adi_restart_sc2730(struct sys_off_data *data)
++{
++	struct sprd_adi *sadi = data->cb_data;
++	struct sprd_adi_wdg wdg = sc2730_wdg;
++
++	dev_emerg(sadi->dev, "restart through the PMIC watchdog (%s)\n",
++		  data->cmd ?: "normal");
++	return sprd_adi_restart(sadi, data->mode, data->cmd, &wdg);
++}
++
++/*
++ * The vendor power-off (sprd_adi_write_for_poweroff): ADI clock down to
++ * 101 kHz, then PWR_PD_HW until the PMIC cuts the power. Two changes: the
++ * PMIC watchdog is stopped first, so that a running timer cannot reset the
++ * tablet after it is off, and the writes stop after 5 s; then the tablet
++ * resets with mode normal instead of hanging.
++ */
++static int sprd_adi_power_off_sc2730(struct sys_off_data *data)
++{
++	struct sprd_adi *sadi = data->cb_data;
++	struct sprd_adi_wdg wdg = sc2730_wdg;
++	u32 val;
++	int i;
++
++	dev_emerg(sadi->dev, "power off through the PMIC\n");
++	sprd_adi_write(sadi, wdg.base + REG_WDG_LOCK, WDG_UNLOCK_KEY);
++	if (!sprd_adi_read(sadi, wdg.base + REG_WDG_CTRL, &val))
++		sprd_adi_write(sadi, wdg.base + REG_WDG_CTRL,
++			       val & ~(BIT_WDG_RUN | BIT_WDG_RST));
++	sprd_adi_write(sadi, wdg.base + REG_WDG_LOCK, ~WDG_UNLOCK_KEY);
++
++	sprd_adi_drain_fifo(sadi);
++	val = readl_relaxed(sadi->base + REG_ADI_GSSI_CFG1);
++	val = (val & ~GSSI_CFG1_CLK_DIV_MASK) | GSSI_CFG1_CLK_DIV_101K;
++	writel_relaxed(val, sadi->base + REG_ADI_GSSI_CFG1);
++
++	/* Raw writes, as the vendor loop: no error print per try. */
++	for (i = 0; i < SC2730_POWER_OFF_TRY_MS; i++) {
++		if (!sprd_adi_fifo_is_full(sadi))
++			writel_relaxed(SC2730_PWR_OFF_EN,
++				       (void __iomem *)(sadi->slave_vbase + SC2730_PWR_PD_HW));
++		mdelay(1);
++	}
++	dev_emerg(sadi->dev, "power off failed; reset with mode normal\n");
++	return sprd_adi_restart(sadi, 0, NULL, &wdg);
++}
++
+ static void sprd_adi_hw_init(struct sprd_adi *sadi)
+ {
+ 	struct device_node *np = sadi->dev->of_node;
+@@ -583,13 +652,25 @@ static int sprd_adi_probe(struct platform_device *pdev)
+ 		return dev_err_probe(&pdev->dev, ret, "failed to register SPI controller\n");
+ 
+ 	if (sadi->data->restart) {
+-		ret = devm_register_restart_handler(&pdev->dev,
++		ret = devm_register_sys_off_handler(&pdev->dev,
++						    SYS_OFF_MODE_RESTART,
++						    sadi->data->sys_off_prio,
+ 						    sadi->data->restart,
+ 						    sadi);
+ 		if (ret)
+ 			return dev_err_probe(&pdev->dev, ret, "can not register restart handler\n");
+ 	}
+ 
++	if (sadi->data->power_off) {
++		ret = devm_register_sys_off_handler(&pdev->dev,
++						    SYS_OFF_MODE_POWER_OFF,
++						    sadi->data->sys_off_prio,
++						    sadi->data->power_off,
++						    sadi);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret, "can not register power-off handler\n");
++	}
++
+ 	return 0;
+ }
+ 
+@@ -613,7 +694,27 @@ static struct sprd_adi_data ums512_data = {
+ 	.read_check = sprd_adi_read_check_r3,
+ };
+ 
++/*
++ * UD710 with the SC2730 PMIC: restart and power off through the PMIC,
++ * ahead of PSCI (restart priority 129, the legacy power-off at the default
++ * priority): the vendor kernel never calls PSCI SYSTEM_RESET or SYSTEM_OFF,
++ * and BL31 has no SPRD handler for them. No wdg_rst: the reset mode is never
++ * set to "watchdog" here.
++ */
++static struct sprd_adi_data roc1_data = {
++	.slave_offset = ADI_15BIT_SLAVE_OFFSET,
++	.slave_addr_size = ADI_15BIT_SLAVE_ADDR_SIZE,
++	.read_check = sprd_adi_read_check_r3,
++	.restart = sprd_adi_restart_sc2730,
++	.power_off = sprd_adi_power_off_sc2730,
++	.sys_off_prio = SYS_OFF_PRIO_HIGH,
++};
++
+ static const struct of_device_id sprd_adi_of_match[] = {
++	{
++		.compatible = "sprd,roc1-adi",
++		.data = &roc1_data,
++	},
+ 	{
+ 		.compatible = "sprd,sc9860-adi",
+ 		.data = &sc9860_data,

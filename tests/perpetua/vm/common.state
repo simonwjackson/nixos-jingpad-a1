@@ -1,0 +1,48 @@
+# What the hardware holds before the kernel starts, for both ways to start it.
+
+# The 26 MHz reference times 59.077: 1536 MHz. Everything divides from it.
+mmio 32414014 14
+mmio 32414018 1d89d89e
+# PCIe in reset; its reference clock is ready as soon as someone asks.
+mmio 322803cc 2
+mmio 322800d4 6000000
+mmio 20c00000 abcd16c3
+
+# Volume down is not pressed. Both speaker amplifiers are out of reset, as the
+# vendor's system leaves them while it plays, so the test sees who puts them back.
+mmio 32070000 800
+mmio 32070008 800
+mmio 32070380 1008
+mmio 32070388 8
+# The touch controller's interrupt (line 144) is enabled and pending.
+mmio 32070498 1
+
+# UFS: a controller with 32 slots that never becomes ready, because there is no disk.
+mmio 71900000 1587031f
+mmio 71900008 210
+
+# PMIC. Efuse: ready, and the data is there.
+pmic 314 14
+# Power is not pressed; the battery is present.
+pmic 280 a
+# DCDC GEN1 1.35 V (PCIe, USB) and DCDC GPU 0.7 V, both on.
+pmic 18b4 d0
+pmic 1854 e0
+# VDDEMMCCORE 3.0 V, VDDLDO1 3.3 V, VDDUSB33 3.3 V.
+pmic 19a4 b4
+pmic 1a04 d2
+pmic 19ec d2
+# The radio's two supplies are off.
+pmic 19f4 1
+pmic 19d0 1
+
+# Charger: adapter present, constant current, 500 mA.
+sc2703 4c 00 01
+sc2703 4c 03 02
+sc2703 4c 20 02
+# Display supply: the flags that are always set, and the sequencer's setup.
+sc2703 4b 0a 0b
+sc2703 4b 40 20
+sc2703 4b 41 20
+sc2703 4b 43 04
+sc2703 4b 48 3a

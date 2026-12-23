@@ -1,0 +1,243 @@
+From b96f782bf2abd3b3376f1cea387f83a1f486ce9e Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] fpga: configure the CrossLink-NX of the JingPad A1
+
+The panel of this tablet hangs behind a Lattice FPGA that has no
+configuration of its own at power-on. Send it over SPI with the commands of
+the vendor kernel, and check the status word that a good configuration
+leaves.
+
+The kernel knows the SHA-256 of the one configuration that belongs to this
+board and refuses every other file: nothing else has ever been in this FPGA. The reset line of the FPGA is also a reset controller: the panel
+needs a pulse on it before the rails come up.
+---
+ drivers/fpga/Kconfig                |   9 ++
+ drivers/fpga/Makefile               |   1 +
+ drivers/fpga/jingpad-crosslink-nx.c | 187 ++++++++++++++++++++++++++++
+ 3 files changed, 197 insertions(+)
+ create mode 100644 drivers/fpga/jingpad-crosslink-nx.c
+
+diff --git a/drivers/fpga/Kconfig b/drivers/fpga/Kconfig
+index 748fc21..363f287 100644
+--- a/drivers/fpga/Kconfig
++++ b/drivers/fpga/Kconfig
+@@ -297,4 +297,13 @@ config FPGA_MGR_EFINIX_SPI
+ 
+ source "drivers/fpga/tests/Kconfig"
+ 
++config FPGA_JINGPAD_NX
++	tristate "Lattice CrossLink-NX of the JingPad A1"
++	depends on SPI && GPIOLIB && RESET_CONTROLLER
++	select CRYPTO_LIB_SHA256
++	help
++	  The FPGA that splits the DSI link of the JingPad A1 for its panel.
++	  It accepts one configuration only, the one of the vendor kernel,
++	  which is not part of this tree.
++
+ endif # FPGA
+diff --git a/drivers/fpga/Makefile b/drivers/fpga/Makefile
+index 6f5798b..a89346f 100644
+--- a/drivers/fpga/Makefile
++++ b/drivers/fpga/Makefile
+@@ -24,6 +24,7 @@ obj-$(CONFIG_FPGA_MGR_VERSAL_FPGA)	+= versal-fpga.o
+ obj-$(CONFIG_FPGA_MGR_MICROCHIP_SPI)	+= microchip-spi.o
+ obj-$(CONFIG_FPGA_MGR_LATTICE_SYSCONFIG)	+= lattice-sysconfig.o
+ obj-$(CONFIG_FPGA_MGR_LATTICE_SYSCONFIG_SPI)	+= lattice-sysconfig-spi.o
++obj-$(CONFIG_FPGA_JINGPAD_NX)		+= jingpad-crosslink-nx.o
+ obj-$(CONFIG_ALTERA_PR_IP_CORE)		+= altera-pr-ip-core.o
+ obj-$(CONFIG_ALTERA_PR_IP_CORE_PLAT)	+= altera-pr-ip-core-plat.o
+ obj-$(CONFIG_FPGA_MGR_EFINIX_SPI)	+= efinix-spi.o
+diff --git a/drivers/fpga/jingpad-crosslink-nx.c b/drivers/fpga/jingpad-crosslink-nx.c
+new file mode 100644
+index 0000000..ffafa60
+--- /dev/null
++++ b/drivers/fpga/jingpad-crosslink-nx.c
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Lattice CrossLink-NX in front of the JingPad A1 panel: the SRAM
++ * configuration sequence of the vendor kernel. The configuration is a vendor
++ * file, so only the one that the vendor kernel loads is accepted.
++ */
++#include <crypto/sha2.h>
++#include <linux/delay.h>
++#include <linux/fpga/fpga-mgr.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/spi/spi.h>
++#include <linux/reset-controller.h>
++#include <linux/unaligned.h>
++
++struct nx {
++	struct spi_device *spi;
++	struct gpio_desc *program;
++	struct reset_controller_dev rcdev;
++};
++
++/* One owner of PROGRAMN for the pre-rail pulse and configuration key. */
++static int nx_assert(struct reset_controller_dev *rcdev, unsigned long id)
++{
++	struct nx *nx = container_of(rcdev, struct nx, rcdev);
++
++	return gpiod_direction_output(nx->program, 1);
++}
++
++static int nx_reset(struct reset_controller_dev *rcdev, unsigned long id)
++{
++	struct nx *nx = container_of(rcdev, struct nx, rcdev);
++	int ret = gpiod_direction_output(nx->program, 0);
++
++	if (ret)
++		return ret;
++	fsleep(5000);
++	ret = gpiod_set_value_cansleep(nx->program, 1);
++	if (ret)
++		return ret;
++	fsleep(5000);
++	return gpiod_set_value_cansleep(nx->program, 0);
++}
++
++static const struct reset_control_ops nx_reset_ops = { .assert = nx_assert, .reset = nx_reset };
++
++static int command(struct nx *nx, u32 opcode, unsigned int delay_ms)
++{
++	__be32 cmd = cpu_to_be32(opcode);
++	int ret = spi_write_then_read(nx->spi, &cmd, sizeof(cmd), NULL, 0);
++
++	if (!ret && delay_ms)
++		fsleep(delay_ms * 1000);
++	return ret;
++}
++
++static int nx_write(struct fpga_manager *mgr, const char *buf, size_t len)
++{
++	static const u8 expected[] = { 0x7f, 0xdd, 0x24, 0x72, 0x64, 0x36, 0xc4, 0x41,
++		0xdd, 0x32, 0xe1, 0x49, 0x3b, 0x37, 0xde, 0xac, 0xa1, 0x80, 0x22, 0x0b,
++		0xf1, 0xdf, 0x1c, 0xb7, 0x1e, 0xec, 0xc6, 0x7f, 0xdf, 0xf0, 0x84, 0xbd };
++	struct nx *nx = mgr->priv;
++	struct spi_message msg;
++	struct spi_transfer *xf;
++	u8 digest[SHA256_DIGEST_SIZE], status[8], read_status[] = { 0x3c, 0, 0, 0 };
++	size_t chunk, count, i, n;
++	int ret;
++
++	if (len != 814718)
++		return -EINVAL;
++	sha256(buf, len, digest);
++	if (memcmp(digest, expected, sizeof(expected)))
++		return -EBADMSG;
++	if (spi_max_message_size(nx->spi) < len + 4)
++		return -EMSGSIZE;
++	chunk = min_t(size_t, PAGE_SIZE, spi_max_transfer_size(nx->spi));
++	if (chunk < 4)
++		return -EMSGSIZE;
++	count = 1 + DIV_ROUND_UP(len, chunk);
++	xf = kvcalloc(count, sizeof(*xf), GFP_KERNEL);
++	if (!xf)
++		return -ENOMEM;
++	spi_message_init(&msg);
++	for (i = 0; i < count; i++) {
++		n = i ? min(len, chunk) : 4;
++		xf[i].tx_buf = kmemdup(i ? buf : "\x7a\0\0", n, GFP_KERNEL);
++		if (!xf[i].tx_buf) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		xf[i].len = n;
++		spi_message_add_tail(&xf[i], &msg);
++		if (i) {
++			buf += n;
++			len -= n;
++		}
++	}
++	ret = gpiod_direction_output(nx->program, 1); /* active low */
++	if (ret)
++		goto out;
++	fsleep(10000);
++	ret = command(nx, 0xa4c6f48a, 0);
++	if (ret)
++		goto out;
++	ret = gpiod_set_value_cansleep(nx->program, 0);
++	if (ret)
++		goto out;
++	fsleep(10000);
++	ret = command(nx, 0x74000000, 1);
++	if (!ret)
++		ret = command(nx, 0xc6000000, 1);
++	if (!ret)
++		ret = command(nx, 0x0e000000, 10);
++	if (!ret)
++		ret = command(nx, 0x46000000, 10);
++	/* Vendor sends 7a alone, then submits the 7a + payload message. */
++	if (!ret)
++		ret = command(nx, 0x7a000000, 0);
++	if (!ret)
++		ret = spi_sync(nx->spi, &msg);
++	if (ret)
++		goto out;
++	fsleep(10000);
++	ret = command(nx, 0xc0000000, 1);
++	if (!ret)
++		ret = spi_write_then_read(nx->spi, read_status, 4, status, 8);
++	if (ret)
++		goto out;
++	dev_info(&nx->spi->dev, "program status=%#x\n", get_unaligned_be32(status + 4));
++	if (get_unaligned_be32(status + 4) != 0x200720) {
++		ret = -EIO;
++		goto out;
++	}
++	ret = command(nx, 0x26000000, 10);
++	if (!ret)
++		ret = command(nx, 0xffffffff, 0);
++out:
++	for (i = 0; i < count; i++)
++		kfree(xf[i].tx_buf);
++	kvfree(xf);
++	return ret;
++}
++
++static const struct fpga_manager_ops nx_ops = { .write = nx_write };
++
++static int nx_probe(struct spi_device *spi)
++{
++	int ret;
++	struct nx *nx = devm_kzalloc(&spi->dev, sizeof(*nx), GFP_KERNEL);
++
++	if (!nx)
++		return -ENOMEM;
++	nx->spi = spi;
++	/*
++	 * spi-sprd's sprd_spi_init_hw rejects (-EINVAL) every transfer whose
++	 * word_delay unit is not SCK; a zeroed transfer has unit USECS.
++	 * __spi_validate copies this device delay into each transfer of
++	 * every message, including the ones spi_write_then_read builds.
++	 * 14 is the controller minimum: CTL5 interval 1, the value the
++	 * vendor spi-sprd forces (itvl_num = 1) for sprd_spi_md6000.
++	 */
++	spi->word_delay.value = 14;
++	spi->word_delay.unit = SPI_DELAY_UNIT_SCK;
++	nx->program = devm_gpiod_get(&spi->dev, "program", GPIOD_ASIS);
++	if (IS_ERR(nx->program))
++		return PTR_ERR(nx->program);
++	nx->rcdev.owner = THIS_MODULE;
++	nx->rcdev.ops = &nx_reset_ops;
++	nx->rcdev.nr_resets = 1;
++	nx->rcdev.of_node = spi->dev.of_node;
++	ret = devm_reset_controller_register(&spi->dev, &nx->rcdev);
++	if (ret)
++		return ret;
++	return PTR_ERR_OR_ZERO(devm_fpga_mgr_register(&spi->dev, "JingPad CrossLink-NX",
++						      &nx_ops, nx));
++}
++
++static const struct of_device_id nx_match[] = {
++	{ .compatible = "jingling,jingpad-crosslink-nx" }, {}
++};
++MODULE_DEVICE_TABLE(of, nx_match);
++static struct spi_driver nx_driver = {
++	.driver = { .name = "jingpad-crosslink-nx", .of_match_table = nx_match },
++	.probe = nx_probe,
++};
++module_spi_driver(nx_driver);
++MODULE_LICENSE("GPL");

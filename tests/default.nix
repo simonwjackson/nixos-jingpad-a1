@@ -234,5 +234,42 @@ in
         ;
       inherit (systems) example;
     };
+  }
+  # linux-perpetua (../docs/perpetua.md).
+  // lib.mapAttrs' (name: lib.nameValuePair "perpetua-${name}") (
+    import ./perpetua {
+      inherit pkgs;
+      inherit (parts.perpetua) kernel;
+      proven = mainline.kernel;
+    }
+  )
+  # The checks of the finished system, with that kernel.
+  // {
+    perpetua-images =
+      python "perpetua-images"
+        (with pkgs; [
+          android-tools
+          dtc
+        ])
+        ''
+          check() { python3 ${../pkgs/boot-image/check.py} "$@" --overlay ${overlay} | tee -a $out; }
+          check ${parts.perpetua.rescue} recovery
+          check ${systems.onPerpetua.config.system.build.jingpad-a1.bootImage} recovery
+        '';
+    perpetua-kernel-needs = import ./kernel-needs.nix {
+      inherit pkgs;
+      system = systems.onPerpetua.config;
+    };
+    perpetua-virtual-tablet = import ./vm {
+      inherit
+        pkgs
+        tabletPkgs
+        parts
+        tools
+        ;
+      example = systems.onPerpetua;
+      # The names of the arguments are the ones of the first kernel.
+      mainline = parts.perpetua;
+    };
   };
 }

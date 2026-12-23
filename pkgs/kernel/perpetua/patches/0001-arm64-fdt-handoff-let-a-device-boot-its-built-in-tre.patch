@@ -1,0 +1,197 @@
+From d05c905e691ddb7584136e74e2c04da930efb0cc Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] arm64: fdt-handoff: let a device boot its built-in tree alone
+
+When the handoff fails, or when the bootloader passes no valid tree, the
+kernel stops before it has a console, a watchdog or a panic handler. Nothing
+but a person at the power button ends that, and nothing says why it happened.
+
+A device whose memory map is the same on every unit can do better. With
+boot-without-stock in its description the kernel boots the built-in tree
+as it is. It has no initramfs then, so the boot still ends in a panic, but
+the log reaches pstore, and a watchdog that the boot arguments start brings
+the device back.
+
+The second case is real: U-Boot of the JingPad A1 applies an overlay to
+whatever tree the boot image carries, overwrites the magic number when that
+fails, and starts the kernel anyway.
+
+devices/handoff/test reports this case with exit status 3.
+---
+ .../devicetree/bindings/arm/fdt-handoff.yaml  |  9 ++++
+ arch/arm64/kernel/fdt-handoff.c               | 47 ++++++++++++++++---
+ arch/arm64/kernel/setup.c                     |  8 +++-
+ devices/handoff/test                          |  7 +--
+ devices/handoff/test.c                        |  5 ++
+ 5 files changed, 65 insertions(+), 11 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/arm/fdt-handoff.yaml b/Documentation/devicetree/bindings/arm/fdt-handoff.yaml
+index 42a670c..7c87929 100644
+--- a/Documentation/devicetree/bindings/arm/fdt-handoff.yaml
++++ b/Documentation/devicetree/bindings/arm/fdt-handoff.yaml
+@@ -82,6 +82,15 @@ properties:
+       The whole word is kept, up to the next space or newline; a word the
+       bootloader did not pass is left out.
+ 
++  boot-without-stock:
++    type: boolean
++    description:
++      Boot this tree as it is when the bootloader's tree cannot be handed off,
++      or is not valid, instead of stopping. The memory and the reservations of this tree must
++      then be right for every unit of the device. The kernel gets no
++      initramfs, but its log, a watchdog that its boot arguments start and a
++      reset after the panic all work.
++
+ patternProperties:
+   "-address$":
+     type: object
+diff --git a/arch/arm64/kernel/fdt-handoff.c b/arch/arm64/kernel/fdt-handoff.c
+index b95cd1e..51b9f23 100644
+--- a/arch/arm64/kernel/fdt-handoff.c
++++ b/arch/arm64/kernel/fdt-handoff.c
+@@ -835,31 +835,66 @@ static int __init fdt_handoff_prepare(const void *stock, const char *builtin,
+ 	return fdt_handoff_check(output);
+ }
+ 
++/*
++ * Copies the built-in tree to OUTPUT as it is, for a device whose description
++ * says that this is better than to stop when the handoff fails. Returns 0
++ * when OUTPUT is ready.
++ */
++static int __init fdt_handoff_without_stock(const char *builtin, void *output)
++{
++	int ret, handoff = fdt_path_offset(builtin, "/chosen/fdt-handoff");
++
++	if (handoff < 0)
++		return handoff;
++	if (!fdt_getprop(builtin, handoff, "boot-without-stock", NULL))
++		return -FDT_ERR_NOTFOUND;
++	ret = fdt_open_into(builtin, output, FDT_HANDOFF_CAPACITY);
++	if (ret)
++		return ret;
++	ret = fdt_pack(output);
++	if (ret)
++		return ret;
++	return fdt_handoff_check(output);
++}
++
+ /* The tree to boot must outlive init: it stays initial_boot_params. */
+ static u8 fdt_handoff_output[FDT_HANDOFF_CAPACITY] __aligned(8);
+ static struct fdt_handoff_work fdt_handoff_work __initdata;
+ 
+ /*
+  * Returns the tree to boot instead of the bootloader's tree STOCK, or NULL
+- * when the built-in tree does not describe it. KERNEL_START and KERNEL_END
+- * are the physical bounds of the kernel image.
++ * when the built-in tree does not describe it. STOCK is NULL when the
++ * bootloader passed no valid tree. KERNEL_START and KERNEL_END are the
++ * physical bounds of the kernel image.
+  */
+ void * __init fdt_handoff(const void *stock, phys_addr_t kernel_start,
+ 			  phys_addr_t kernel_end)
+ {
+-	int ret = fdt_handoff_prepare(stock, __dtb_start, __dtb_end,
+-				      fdt_handoff_output, &fdt_handoff_work,
+-				      kernel_start, kernel_end);
++	int ret;
++
++	if (!stock) {
++		if (__dtb_end - __dtb_start < (long)sizeof(struct fdt_header) ||
++		    fdt_check_header(__dtb_start) ||
++		    fdt_handoff_without_stock(__dtb_start, fdt_handoff_output))
++			return NULL;
++		pr_emerg("FDT handoff: no valid tree from the bootloader\n");
++		return fdt_handoff_output;
++	}
+ 
++	ret = fdt_handoff_prepare(stock, __dtb_start, __dtb_end,
++				  fdt_handoff_output, &fdt_handoff_work,
++				  kernel_start, kernel_end);
+ 	if (ret == -FDT_ERR_NOTFOUND)
+ 		return NULL;
+ 	if (ret) {
+ 		/*
+ 		 * The built-in tree is this device's, so the bootloader's tree
+ 		 * cannot run this kernel, and nothing can be reported this
+-		 * early. Stop here.
++		 * early. Stop here, unless the built-in tree can boot alone.
+ 		 */
+ 		pr_emerg("FDT handoff failed: %s\n", fdt_strerror(ret));
++		if (!fdt_handoff_without_stock(__dtb_start, fdt_handoff_output))
++			return fdt_handoff_output;
+ 		while (true)
+ 			cpu_relax();
+ 	}
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index 3244804..561c3c3 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -170,6 +170,7 @@ static void __init smp_build_mpidr_hash(void)
+ /*
+  * Swaps the bootloader's device tree for a built-in one on the devices that
+  * fdt_handoff() knows, and returns the physical address of the tree to boot.
++ * DT_VIRT is NULL when the bootloader passed no valid tree.
+  */
+ static phys_addr_t __init setup_fdt_handoff(phys_addr_t dt_phys,
+ 					    void **dt_virt, int *size)
+@@ -183,8 +184,11 @@ static phys_addr_t __init setup_fdt_handoff(phys_addr_t dt_phys,
+ 	 * The fixmap still maps the bootloader's tree, and init_pte() refuses
+ 	 * to change the page of a live entry. Clear the whole old window,
+ 	 * including its offset into the first page, before mapping the new
+-	 * tree. clear_fixmap() also flushes the TLB entries.
++	 * tree. clear_fixmap() also flushes the TLB entries. Of a tree that is
++	 * not valid only the first page is mapped.
+ 	 */
++	if (!*dt_virt)
++		*size = 1;
+ 	for (int i = 0;
+ 	     i < DIV_ROUND_UP(offset_in_page(dt_phys) + *size, PAGE_SIZE); i++)
+ 		clear_fixmap(FIX_FDT - i);
+@@ -205,7 +209,7 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
+ 	if (dt_virt)
+ 		memblock_reserve(dt_phys, size);
+ 
+-	if (IS_ENABLED(CONFIG_ARM64_FDT_HANDOFF) && dt_virt)
++	if (IS_ENABLED(CONFIG_ARM64_FDT_HANDOFF))
+ 		dt_phys = setup_fdt_handoff(dt_phys, &dt_virt, &size);
+ 
+ 	/*
+diff --git a/devices/handoff/test b/devices/handoff/test
+index 0ee46fc..d1aa2ff 100755
+--- a/devices/handoff/test
++++ b/devices/handoff/test
+@@ -10,13 +10,14 @@
+ # shows them there. OUTPUT.dtb receives the tree the kernel would boot.
+ #
+ # Exits 0 when the kernel would boot its built-in tree, 2 when it would boot
+-# the bootloader's tree because that tree is not this device's, and 1 when
+-# the device cannot be handed off and the kernel would stop.
++# the bootloader's tree because that tree is not this device's, 1 when the
++# device cannot be handed off and the kernel would stop, and 3 when it cannot
++# be handed off and the kernel would boot its built-in tree alone.
+ 
+ set -eu
+ here=$(cd "$(dirname "$0")" && pwd)
+ tree=$(cd "$here/../.." && pwd)
+-[ $# -eq 4 ] || [ $# -eq 5 ] || { sed -n 's/^# \{0,1\}//; 3,14p' "$0" >&2; exit 1; }
++[ $# -eq 4 ] || [ $# -eq 5 ] || { sed -n 's/^# \{0,1\}//; 3,15p' "$0" >&2; exit 1; }
+ 
+ work=$(mktemp -d)
+ trap 'rm -rf "$work"' EXIT
+diff --git a/devices/handoff/test.c b/devices/handoff/test.c
+index 8d95033..baa62c6 100644
+--- a/devices/handoff/test.c
++++ b/devices/handoff/test.c
+@@ -98,6 +98,11 @@ int main(int argc, char **argv)
+ 		return 2;
+ 	}
+ 	if (ret) {
++		if (!fdt_handoff_without_stock(builtin, out)) {
++			printf("broken: %s (%d); the kernel boots its built-in tree alone\n",
++			       fdt_strerror(ret), ret);
++			return 3;
++		}
+ 		printf("broken: %s (%d); the kernel would stop\n", fdt_strerror(ret), ret);
+ 		return 1;
+ 	}

@@ -1,0 +1,23 @@
+# U-Boot has just started the kernel: its logo is on the panel.
+
+# Clock gates of the display controller and the DSI host.
+mmio 20100000 3
+scanning
+mmio 20300004 1
+mmio 20300030 ff6c0000
+# D-PHY powered and gated on.
+mmio 20100040 3
+# Panel out of reset (50), its three supplies on (60, 72, 73), FPGA running (137).
+mmio 32070180 1004
+mmio 32070188 1004
+mmio 32070200 300
+mmio 32070208 300
+mmio 32070400 a00
+mmio 32070408 a00
+sc2703 4b 08 01
+# The I2C controller as a plain FIFO master.
+mmio 32370000 82006
+mmio 32370020 1e0034
+mmio 32370028 10
+# The PMIC watchdog does not run. The last start was a recovery start.
+pmic 1bac 20

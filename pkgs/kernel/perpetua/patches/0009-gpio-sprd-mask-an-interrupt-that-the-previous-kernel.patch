@@ -1,0 +1,44 @@
+From e8be9f1e38abcdca98b0d1cdd8d03246265e99ed Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] gpio: sprd: mask an interrupt that the previous kernel left
+ enabled
+
+On the JingPad A1 the touch controller pulls its interrupt line low until
+somebody reads its report. After a kexec the line can still be enabled and
+pending. It fires as soon as the chip is registered, before any driver has
+a handler for it, and one CPU does nothing else from then on.
+
+Mask that line and clear its latch before the parent interrupt is
+connected, on boards that say so. The number of the line is fixed: no
+other board needs this, and a list in the device tree would be a new
+binding for one user.
+---
+ drivers/gpio/gpio-sprd.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/gpio/gpio-sprd.c b/drivers/gpio/gpio-sprd.c
+index 04d3d7a..dd26960 100644
+--- a/drivers/gpio/gpio-sprd.c
++++ b/drivers/gpio/gpio-sprd.c
+@@ -261,6 +261,20 @@ static int sprd_gpio_probe(struct platform_device *pdev)
+ 	gpio_irq_chip_set_chip(irq, &sprd_gpio_irqchip);
+ 	irq->handler = handle_bad_irq;
+ 	irq->default_type = IRQ_TYPE_NONE;
++	/*
++	 * The kernel or bootloader that ran before can leave the interrupt
++	 * of the touch controller enabled and pending, with a level that
++	 * nothing here acknowledges yet. Mask and clear only that line.
++	 */
++	if (device_property_read_bool(&pdev->dev, "jingpad,mask-elan-handoff")) {
++		void __iomem *bank = sprd_gpio_bank_base(sprd_gpio, 144 / SPRD_GPIO_BANK_NR);
++		u32 ie = readl(bank + SPRD_GPIO_IE);
++
++		dev_info(&pdev->dev, "Elan handoff: IE=%x MIS=%x\n", ie,
++			 readl(bank + SPRD_GPIO_MIS));
++		writel(ie & ~BIT(SPRD_GPIO_BIT(144)), bank + SPRD_GPIO_IE);
++		writel(BIT(SPRD_GPIO_BIT(144)), bank + SPRD_GPIO_IC);
++	}
+ 	irq->parent_handler = sprd_gpio_irq_handler;
+ 	irq->parent_handler_data = sprd_gpio;
+ 	irq->num_parents = 1;

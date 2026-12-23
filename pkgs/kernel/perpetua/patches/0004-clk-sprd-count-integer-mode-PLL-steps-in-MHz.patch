@@ -1,0 +1,32 @@
+From 42d81d267ca51f780380319a5510d2be24d2141c Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] clk: sprd: count integer-mode PLL steps in MHz
+
+Without the fractional part, _sprd_pll_recalc_rate() multiplies the
+reference (in MHz) by N and by 10 MHz. The vendor's version of this file,
+which serves all of its SoCs, multiplies by 1 MHz.
+
+The three CPU PLLs of the UD710 run in integer mode at boot. With N = 37 and
+a 26 MHz reference they were reported as 9.62 GHz; the vendor kernel reports
+962 MHz, which is a possible clock for these CPUs.
+
+Seen on the UD710 only. No other SoC in this tree has been compared with its
+vendor kernel in this mode.
+---
+ drivers/clk/sprd/pll.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sprd/pll.c b/drivers/clk/sprd/pll.c
+index 4aec307..03de065 100644
+--- a/drivers/clk/sprd/pll.c
++++ b/drivers/clk/sprd/pll.c
+@@ -122,7 +122,7 @@ static unsigned long _sprd_pll_recalc_rate(const struct sprd_pll *pll,
+ 		refin = refin / 2;
+ 
+ 	if (!pinternal(pll, cfg, PLL_DIV_S)) {
+-		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_10M;
++		rate = refin * pinternal_val(pll, cfg, PLL_N) * CLK_PLL_1M;
+ 	} else {
+ 		nint = pinternal_val(pll, cfg, PLL_NINT);
+ 		if (pinternal(pll, cfg, PLL_SDM_EN))

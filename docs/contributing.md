@@ -51,6 +51,12 @@ nix fmt
 | `kernel-variants` | the kernels `audio`, `ports` and `sleep`, with their modules | three kernels |
 | `kernel-needs` | the kernel has what the firewall of the example asks for | a kernel |
 | `virtual-tablet` | see below | a kernel |
+| `perpetua-tree` | the device tree of [linux-perpetua](perpetua.md) against the one that ran | that kernel |
+| `perpetua-handoff` | what that kernel makes of the bootloader's device tree | that kernel |
+| `perpetua-device` | Perpetua's own rules for a device | that kernel |
+| `perpetua-vm` | whole starts with a model of the PMIC, the panel and the amplifiers | that kernel |
+| `perpetua-registers` | that both kernels write the same values to the hardware | both kernels |
+| `perpetua-images`, `perpetua-kernel-needs`, `perpetua-virtual-tablet` | the last three checks of the other kernel, with this one | that kernel |
 
 GitHub runs the evaluation and the checks above `usb-gadget`.
 

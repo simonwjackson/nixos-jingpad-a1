@@ -1,0 +1,317 @@
+From 628fa0903619b4f4401f426d703e289cd614248a Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] PCI: dwc: add the PCIe2 host of the Unisoc UD710
+
+The only device behind it is the Marlin3 radio, which is soldered to the
+board and has to be powered in step with the link. Every state that the
+sequence depends on is read first. When something is already on, the driver
+leaves it alone and the radio stays off.
+
+After a cold start the power domain that the host shares with USB can still
+be off, and then an access to its registers hangs the bus. Defer the probe
+until the USB glue has turned it on.
+
+The driver for the radio itself is not part of this tree.
+---
+ drivers/pci/controller/dwc/Kconfig     |  10 +
+ drivers/pci/controller/dwc/Makefile    |   1 +
+ drivers/pci/controller/dwc/pcie-roc1.c | 256 +++++++++++++++++++++++++
+ 3 files changed, 267 insertions(+)
+ create mode 100644 drivers/pci/controller/dwc/pcie-roc1.c
+
+diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
+index e3398fd..c79db36 100644
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -415,6 +415,16 @@ config PCIE_GS101
+ 	  DesignWare based, so the driver uses the DesignWare core
+ 	  functions. Say Y here to use the Wi-Fi chip of these phones.
+ 
++config PCIE_ROC1
++	bool "Unisoc UD710 PCIe2 host controller"
++	depends on OF && PCI_MSI
++	depends on ARCH_SPRD || COMPILE_TEST
++	select PCIE_DW_HOST
++	select MFD_SYSCON
++	help
++	  The PCIe2 controller of the Unisoc UD710, with the power sequence of
++	  the Marlin3 Wi-Fi and Bluetooth chip behind it.
++
+ config PCIE_FU740
+ 	bool "SiFive FU740 PCIe controller"
+ 	depends on PCI_MSI
+diff --git a/drivers/pci/controller/dwc/Makefile b/drivers/pci/controller/dwc/Makefile
+index d74aca7..47ccd05 100644
+--- a/drivers/pci/controller/dwc/Makefile
++++ b/drivers/pci/controller/dwc/Makefile
+@@ -11,6 +11,7 @@ obj-$(CONFIG_PCI_DRA7XX) += pci-dra7xx.o
+ obj-$(CONFIG_PCI_EXYNOS) += pci-exynos.o
+ obj-$(CONFIG_PCIE_GS101) += pcie-gs101.o
+ obj-$(CONFIG_PCIE_FU740) += pcie-fu740.o
++obj-$(CONFIG_PCIE_ROC1) += pcie-roc1.o
+ obj-$(CONFIG_PCI_IMX6) += pci-imx6.o
+ obj-$(CONFIG_PCIE_NXP_S32G) += pcie-nxp-s32g.o
+ obj-$(CONFIG_PCIE_SPEAR13XX) += pcie-spear13xx.o
+diff --git a/drivers/pci/controller/dwc/pcie-roc1.c b/drivers/pci/controller/dwc/pcie-roc1.c
+new file mode 100644
+index 0000000..0a179dc
+--- /dev/null
++++ b/drivers/pci/controller/dwc/pcie-roc1.c
+@@ -0,0 +1,256 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc UD710 ("roc1") PCIe2 host, with the power sequence of the Marlin3
++ * Wi-Fi and Bluetooth chip that is soldered to it. The IPA power domain is
++ * shared with USB and must already be on (dwc3-roc1.c turns it on).
++ */
++#include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/mfd/syscon.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include "pcie-designware.h"
++
++static void rail_off(void *r) { regulator_disable(r); }
++static void clock_off(void *c) { clk_disable_unprepare(c); }
++static void line_low(void *g) { gpiod_set_raw_value_cansleep(g, 0); }
++
++static int rail_on(struct device *dev, struct regulator *r, int uv)
++{
++	int ret = regulator_set_voltage(r, uv, uv);
++
++	if (!ret)
++		ret = regulator_enable(r);
++	if (!ret)
++		ret = devm_add_action_or_reset(dev, rail_off, r);
++	if (!ret && (regulator_is_enabled(r) != 1 || regulator_get_voltage(r) != uv))
++		ret = -EIO;
++	return ret;
++}
++
++static int clock_on(struct device *dev, struct clk *clk)
++{
++	int ret = clk_prepare_enable(clk);
++
++	return ret ?: devm_add_action_or_reset(dev, clock_off, clk);
++}
++
++/*
++ * The vendor cold start sequence of the radio (wcn_boot.c), every step read
++ * back. It uses physical GPIO levels despite the active-low flags in the DT,
++ * and refuses a radio that something else has already powered.
++ */
++static int roc1_marlin3_power_on(struct device *dev)
++{
++	struct regulator *xo, *pa;
++	struct clk *aux, *source, *gate;
++	struct gpio_desc *en, *rst;
++	int ret;
++
++	xo = devm_regulator_get_optional(dev, "dcxo18");
++	pa = devm_regulator_get_optional(dev, "avdd33");
++	aux = devm_clk_get(dev, "clk_32k");
++	source = devm_clk_get(dev, "source");
++	gate = devm_clk_get(dev, "enable");
++	en = devm_gpiod_get(dev, "enable", GPIOD_ASIS);
++	rst = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(xo))
++		return dev_err_probe(dev, PTR_ERR(xo), "xo unavailable\n");
++	if (IS_ERR(pa))
++		return dev_err_probe(dev, PTR_ERR(pa), "pa unavailable\n");
++	if (IS_ERR(aux))
++		return dev_err_probe(dev, PTR_ERR(aux), "aux unavailable\n");
++	if (IS_ERR(source))
++		return dev_err_probe(dev, PTR_ERR(source), "source unavailable\n");
++	if (IS_ERR(gate))
++		return dev_err_probe(dev, PTR_ERR(gate), "gate unavailable\n");
++	if (IS_ERR(en))
++		return dev_err_probe(dev, PTR_ERR(en), "en unavailable\n");
++	if (IS_ERR(rst))
++		return dev_err_probe(dev, PTR_ERR(rst), "rst unavailable\n");
++	dev_info(dev, "entry xo=%d pa=%d aux=%lu gate=%d en=%d rst=%d\n",
++		 regulator_is_enabled(xo), regulator_is_enabled(pa), clk_get_rate(aux),
++		 __clk_is_enabled(gate), gpiod_get_raw_value_cansleep(en),
++		 gpiod_get_raw_value_cansleep(rst));
++	if (regulator_is_enabled(xo) != 0 || regulator_is_enabled(pa) != 0 ||
++	    __clk_is_enabled(gate) || clk_get_rate(source) != 32768 ||
++	    gpiod_get_raw_value_cansleep(en) != 0 || gpiod_get_raw_value_cansleep(rst) != 0)
++		return -EINVAL;
++	ret = rail_on(dev, xo, 1800000);
++	if (!ret)
++		ret = clk_set_parent(aux, source);
++	if (!ret)
++		ret = clk_set_rate(aux, 32768);
++	if (!ret)
++		ret = clock_on(dev, aux);
++	if (!ret)
++		ret = clock_on(dev, gate);
++	if (ret || !__clk_is_enabled(gate) || clk_get_rate(aux) != 32768)
++		return dev_err_probe(dev, ret ?: -EIO, "rail/aux setup\n");
++	dev_info(dev, "pre-pulse xo=%d aux=%lu gate=1\n", regulator_get_voltage(xo), clk_get_rate(aux));
++	ret = gpiod_direction_output_raw(rst, 0);
++	if (!ret)
++		ret = gpiod_direction_output_raw(en, 0);
++	if (ret || gpiod_get_raw_value_cansleep(rst) != 0 || gpiod_get_raw_value_cansleep(en) != 0)
++		return ret ?: -EIO;
++	ret = devm_add_action_or_reset(dev, line_low, en);
++	if (!ret)
++		ret = devm_add_action_or_reset(dev, line_low, rst);
++	if (ret)
++		return ret;
++	mdelay(1);
++	gpiod_set_raw_value_cansleep(en, 1);
++	mdelay(1);
++	usleep_range(4000, 5000);
++	if (gpiod_get_raw_value_cansleep(en) != 1 || gpiod_get_raw_value_cansleep(rst) != 0)
++		return -EIO;
++	gpiod_set_raw_value_cansleep(rst, 1);
++	usleep_range(4000, 5000);
++	if (gpiod_get_raw_value_cansleep(rst) != 1)
++		return -EIO;
++	/* Shared GEN1 already at 1.35 V (checked by init); never cycle it. */
++	usleep_range(50, 60);
++	usleep_range(4000, 5000);
++	ret = rail_on(dev, pa, 3300000);
++	if (!ret)
++		dev_info(dev, "en=1 rst=1 pa=%d\n", regulator_get_voltage(pa));
++	return ret;
++}
++
++struct roc1 {
++	struct dw_pcie pci;
++	struct regmap *pmu, *phy, *ipa;
++	struct clk *core;
++};
++
++static void roc1_power_down(void *data)
++{
++	struct roc1 *r = data;
++
++	regmap_set_bits(r->pmu, 0x3cc, BIT(1)); /* PERST */
++	regmap_clear_bits(r->phy, 0, BIT(0));
++	clk_disable_unprepare(r->core);
++	regmap_clear_bits(r->pmu, 0x4bc, BIT(2));
++	regmap_clear_bits(r->pmu, 0xb8, BIT(8));
++}
++
++static int roc1_init(struct dw_pcie_rp *pp)
++{
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++	struct device *dev = pci->dev;
++	struct roc1 *r = dev_get_drvdata(dev);
++	struct regulator *analog;
++	u32 v;
++	int ret;
++
++	/*
++	 * Read only the always-on PMU until the shared domain is powered. The
++	 * vendor kernel leaves it on for a kexec. After a cold start the USB
++	 * glue turns it on, possibly later than this.
++	 */
++	if (regmap_read(r->pmu, 0x580, &v))
++		return -EIO;
++	if (v >> 24)
++		return -EPROBE_DEFER;
++	if (regmap_read(r->pmu, 0x3cc, &v) || !(v & BIT(1)) ||
++	    regmap_read(r->ipa, 4, &v) || (v & BIT(8)))
++		return -EBUSY;
++	analog = devm_regulator_get_optional(dev, "analog");
++	if (IS_ERR(analog))
++		return PTR_ERR(analog);
++	if (regulator_is_enabled(analog) != 1 || regulator_get_voltage(analog) != 1350000)
++		return -EINVAL;
++	ret = roc1_marlin3_power_on(dev);
++	if (ret)
++		return ret;
++	ret = regmap_set_bits(r->pmu, 0xb8, BIT(8));
++	if (ret)
++		return ret;
++	usleep_range(200, 210);
++	ret = regmap_set_bits(r->pmu, 0x4bc, BIT(2));
++	if (!ret)
++		ret = regmap_read_poll_timeout(r->pmu, 0xd4, v, (v & 0xf000000) == 0x6000000, 10, 10000);
++	if (!ret)
++		ret = clk_prepare_enable(r->core);
++	if (ret) {
++		regmap_clear_bits(r->pmu, 0x4bc, BIT(2));
++		regmap_clear_bits(r->pmu, 0xb8, BIT(8));
++		return ret;
++	}
++	ret = devm_add_action_or_reset(dev, roc1_power_down, r);
++	if (ret)
++		return ret;
++	usleep_range(200, 210);
++	if (regmap_read(r->ipa, 4, &v) || !(v & BIT(8)))
++		return -EIO;
++	ret = regmap_write_bits(r->phy, 0, 0x3e00, 0x3e00);
++	if (!ret)
++		ret = regmap_set_bits(r->phy, 0, BIT(0));
++	if (ret)
++		return ret;
++	usleep_range(150, 160);
++	ret = regmap_clear_bits(r->pmu, 0x3cc, BIT(1));
++	if (ret)
++		return ret;
++	usleep_range(2000, 2100);
++	v = dw_pcie_readl_dbi(pci, 0xe04);
++	dw_pcie_writel_dbi(pci, 0xe04, v | 0x119a);
++	return dw_pcie_readl_dbi(pci, 0) == 0xabcd16c3 ? 0 : -EIO;
++}
++
++static int roc1_start(struct dw_pcie *pci)
++{
++	dw_pcie_writel_dbi(pci, 0xe58, dw_pcie_readl_dbi(pci, 0xe58) | BIT(0));
++	return 0;
++}
++
++static void roc1_stop(struct dw_pcie *pci)
++{
++	dw_pcie_writel_dbi(pci, 0xe58, dw_pcie_readl_dbi(pci, 0xe58) & ~BIT(0));
++}
++
++static const struct dw_pcie_ops ops = { .start_link = roc1_start, .stop_link = roc1_stop };
++static const struct dw_pcie_host_ops host_ops = { .init = roc1_init };
++
++static int roc1_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct roc1 *r = devm_kzalloc(dev, sizeof(*r), GFP_KERNEL);
++	int ret;
++
++	if (!r)
++		return -ENOMEM;
++	r->pmu = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,pmu");
++	r->phy = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,phy");
++	r->ipa = syscon_regmap_lookup_by_phandle(dev->of_node, "sprd,ipa");
++	if (IS_ERR(r->pmu) || IS_ERR(r->phy) || IS_ERR(r->ipa))
++		return -ENODEV;
++	r->core = devm_clk_get(dev, "core");
++	if (IS_ERR(r->core))
++		return dev_err_probe(dev, PTR_ERR(r->core), "core clock\n");
++	r->pci.dev = dev;
++	r->pci.ops = &ops;
++	r->pci.pp.ops = &host_ops;
++	platform_set_drvdata(pdev, r);
++	ret = dw_pcie_host_init(&r->pci.pp);
++	return ret ? dev_err_probe(dev, ret, "host init\n") : 0;
++}
++
++static void roc1_remove(struct platform_device *pdev)
++{
++	struct roc1 *r = platform_get_drvdata(pdev);
++
++	dw_pcie_host_deinit(&r->pci.pp);
++}
++
++static const struct of_device_id roc1_match[] = { { .compatible = "sprd,roc1-pcie2" }, {} };
++static struct platform_driver roc1_driver = {
++	.probe = roc1_probe,
++	.remove = roc1_remove,
++	.driver = { .name = "roc1-pcie2", .of_match_table = roc1_match },
++};
++builtin_platform_driver(roc1_driver);

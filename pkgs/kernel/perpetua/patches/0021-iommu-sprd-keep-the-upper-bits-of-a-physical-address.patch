@@ -1,0 +1,48 @@
+From 24c231ded783dfd788f295f053b6ed4f68480d32 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] iommu: sprd: keep the upper bits of a physical address
+
+sprd_iommu_map() cuts the address to 32 bits before it shifts it to a page
+number, so a page above 4 GiB is mapped to another one below. The page
+table holds page numbers of 32 bits. Shift first, and refuse what does not
+fit.
+---
+ drivers/iommu/sprd-iommu.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+index c1a3444..297c7f3 100644
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -291,9 +291,9 @@ static int sprd_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 	struct sprd_iommu_domain *dom = to_sprd_domain(domain);
+ 	size_t size = pgcount * SPRD_IOMMU_PAGE_SIZE;
+ 	unsigned long flags;
+-	unsigned int i;
++	size_t i;
+ 	u32 *pgt_base_iova;
+-	u32 pabase = (u32)paddr;
++	phys_addr_t ppn = paddr >> SPRD_IOMMU_PAGE_SHIFT;
+ 	unsigned long start = domain->geometry.aperture_start;
+ 	unsigned long end = domain->geometry.aperture_end;
+ 
+@@ -308,13 +308,14 @@ static int sprd_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 		return -EINVAL;
+ 	}
+ 
++	if (ppn > U32_MAX || (pgcount && pgcount - 1 > U32_MAX - ppn))
++		return -ERANGE;
++
+ 	pgt_base_iova = dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT);
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+-	for (i = 0; i < pgcount; i++) {
+-		pgt_base_iova[i] = pabase >> SPRD_IOMMU_PAGE_SHIFT;
+-		pabase += SPRD_IOMMU_PAGE_SIZE;
+-	}
++	for (i = 0; i < pgcount; i++)
++		pgt_base_iova[i] = ppn + i;
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+ 	*mapped = size;

@@ -1,0 +1,958 @@
+From 28c405d31b19072257218779e18cf9f2610d13f7 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Wed, 23 Dec 2026 11:10:18 -0700
+Subject: [PATCH] iio: add the sensor hub of the Unisoc UD710
+
+The sensors hang on a Cortex-M4 that the vendor's user space starts through
+the trusted OS. There is no driver for that here, but a hub that runs
+survives a kexec. User space writes to "adopt" where the rings stood when
+the vendor kernel stopped using them; the driver compares, and from then on
+runs each sensor while its buffer is enabled.
+
+It polls. A ring that never runs empty needs no interrupt from the hub, and
+the queue that would bring one belongs to the session of the vendor kernel.
+---
+ drivers/iio/Kconfig         |  11 +
+ drivers/iio/Makefile        |   1 +
+ drivers/iio/roc1-retained.c | 490 ++++++++++++++++++++++++++++++++++++
+ drivers/iio/roc1-sbuf-rx.h  |  88 +++++++
+ drivers/iio/roc1-shub.c     | 223 ++++++++++++++++
+ drivers/iio/roc1-shub.h     |  27 ++
+ drivers/iio/roc1-smsg.c     |  14 ++
+ drivers/iio/roc1-smsg.h     |  16 ++
+ 8 files changed, 870 insertions(+)
+ create mode 100644 drivers/iio/roc1-retained.c
+ create mode 100644 drivers/iio/roc1-sbuf-rx.h
+ create mode 100644 drivers/iio/roc1-shub.c
+ create mode 100644 drivers/iio/roc1-shub.h
+ create mode 100644 drivers/iio/roc1-smsg.c
+ create mode 100644 drivers/iio/roc1-smsg.h
+
+diff --git a/drivers/iio/Kconfig b/drivers/iio/Kconfig
+index 652557a..10ccc54 100644
+--- a/drivers/iio/Kconfig
++++ b/drivers/iio/Kconfig
+@@ -81,6 +81,17 @@ config IIO_BACKEND
+ 	  multiple backend devices. The framework then makes it easy to get
+ 	  and control such backend devices.
+ 
++config IIO_ROC1_SHUB
++	bool "Unisoc UD710 sensor hub"
++	depends on IIO=y && OF && HAS_IOMEM && SPRD_MBOX=y
++	select IIO_BUFFER
++	select IIO_KFIFO_BUF
++	help
++	  Accelerometer, light and proximity from the microcontroller in the
++	  UD710 that owns the sensors, over the session that the vendor kernel
++	  opened before a kexec. After a start from the bootloader there is no
++	  such session and the driver does nothing.
++
+ source "drivers/iio/accel/Kconfig"
+ source "drivers/iio/adc/Kconfig"
+ source "drivers/iio/addac/Kconfig"
+diff --git a/drivers/iio/Makefile b/drivers/iio/Makefile
+index f03a410..f378240 100644
+--- a/drivers/iio/Makefile
++++ b/drivers/iio/Makefile
+@@ -15,6 +15,7 @@ obj-$(CONFIG_IIO_SW_DEVICE) += industrialio-sw-device.o
+ obj-$(CONFIG_IIO_SW_TRIGGER) += industrialio-sw-trigger.o
+ obj-$(CONFIG_IIO_TRIGGERED_EVENT) += industrialio-triggered-event.o
+ obj-$(CONFIG_IIO_BACKEND) += industrialio-backend.o
++obj-$(CONFIG_IIO_ROC1_SHUB) += roc1-retained.o roc1-smsg.o roc1-shub.o
+ 
+ obj-y += accel/
+ obj-y += adc/
+diff --git a/drivers/iio/roc1-retained.c b/drivers/iio/roc1-retained.c
+new file mode 100644
+index 0000000..85570f4
+--- /dev/null
++++ b/drivers/iio/roc1-retained.c
+@@ -0,0 +1,490 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The sensor hub of the Unisoc UD710: a Cortex-M4 that owns the sensors and
++ * talks to the application cores through a pair of rings in shared memory.
++ *
++ * Nothing here loads firmware or opens a session. The driver continues the
++ * one that the vendor kernel left before a kexec, once user space writes to
++ * "adopt" what the rings looked like when it left them. Then each hub sensor
++ * runs while its IIO buffer is enabled. After a cold start the shared memory
++ * holds no such session, and the probe ends with -ENOENT.
++ */
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/iio/buffer.h>
++#include <linux/iio/iio.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++#include "roc1-sbuf-rx.h"
++#include "roc1-shub.h"
++#include "roc1-smsg.h"
++
++#define AP 0xdc00
++#define CM4 0x2000bc00
++#define POOL 0x2000
++#define ALLOC 0x1944
++#define TX 0x180
++#define RX 0xb00
++
++/*
++ * Non-wakeup handles: accel, light, proximity (shub_core.c). The CM4 puts
++ * their samples on RX ring 1 (l_pmsys 0x2b8c); replies go to ring 0.
++ */
++static const u8 handles[] = { 1, 5, 8 };
++#define NSENSOR ARRAY_SIZE(handles)
++/* While a command failure leaves a sensor possibly running: keep reading. */
++#define DRAIN_MS 1000
++
++struct pipe {
++	void __iomem *pool, *base;
++	u32 off;
++	struct iio_dev *dev[NSENSOR]; /* [0]: the accel */
++	struct roc1_smsg msg;
++	atomic_t used;
++	/* the session, under lock */
++	struct mutex lock;
++	struct delayed_work poll;
++	bool adopted, failed, broken, discard;
++	unsigned long active; /* bit per sensor */
++	u32 tx;		      /* TX0 write cursor */
++	struct roc1_rx rx[2];
++	struct roc1_frames win;
++	u64 frames[NSENSOR], bad, dropped, ring0, rdptr;
++};
++
++/* Compare self-relative remote addresses; never dereference them. */
++static bool layout(struct pipe *p, u32 off)
++{
++	void __iomem *b = p->pool + off;
++	int i;
++
++	if (readl(b) != 2)
++		return false;
++	for (i = 0; i < 2; i++) {
++		void __iomem *h = b + 4 + 32 * i;
++		u32 a = CM4 + off + 0x44 + (TX + RX) * i;
++
++		if (readl(h) != a || readl(h + 4) != TX ||
++		    readl(h + 16) != a + TX || readl(h + 20) != RX)
++			return false;
++	}
++	return true;
++}
++
++struct indices { u32 rd[4], wr[4]; }; /* TX0 RX0 TX1 RX1 */
++
++static int snapshot(struct pipe *p, struct indices *s)
++{
++	int i;
++
++	if (!layout(p, p->off))
++		return -EPROTO;
++	for (i = 0; i < 4; i++) {
++		void __iomem *h = p->base + 4 + 16 * i;
++
++		s->rd[i] = readl(h + 8);
++		s->wr[i] = readl(h + 12);
++		if (s->wr[i] - s->rd[i] > (i % 2 ? RX : TX))
++			return -EOVERFLOW;
++	}
++	return 0;
++}
++
++/* Empty, exclusive TX0 only. An uncertain write is never replayed. */
++static int command(struct pipe *p, u8 handle, u8 subtype, u32 period_ms, u32 *cursor)
++{
++	void __iomem *h = p->base + 4;
++	u8 f[24];
++	int i, ret, n = roc1_shub_command(f, sizeof(f), handle, subtype, period_ms);
++	u32 rd, wr = *cursor;
++
++	if (n < 0)
++		return n;
++	if (!layout(p, p->off) || readl(h + 12) != wr || readl(h + 8) != wr ||
++	    wr > U32_MAX - n)
++		return -ESTALE;
++	for (i = 0; i < n; i++)
++		writeb(f[i], p->base + 0x44 + (wr + i) % TX);
++	wmb();
++	writel(wr + n, h + 12);
++	if (readl(h + 12) != wr + n)
++		return -EIO;
++	ret = roc1_smsg_send(&p->msg, 4, 4, 1, 0); /* PIPE EVENT WRPTR ring 0 */
++	if (ret)
++		return ret;
++	*cursor = wr + n;
++	return readl_poll_timeout(h + 8, rd, rd == *cursor, 1000, 100000);
++}
++
++/*
++ * The token: vendor allocation PA, four *empty* queue counters (hex), and
++ * the accel ring (decimal).
++ */
++static int parse_token(struct pipe *p, const char *buf, u32 v[4], u32 *ring)
++{
++	u32 pa;
++	char extra;
++
++	if (sscanf(buf, "%x %x %x %x %x %u %c", &pa, v, v + 1, v + 2, v + 3,
++		   ring, &extra) != 6 || *ring > 1 || pa != AP + p->off)
++		return -EINVAL;
++	return 0;
++}
++
++/* Require exactly the same idle session. */
++static int same_session(struct pipe *p, const u32 v[4])
++{
++	struct indices s;
++	int i, ret;
++
++	ret = snapshot(p, &s);
++	if (ret)
++		return ret;
++	for (i = 0; i < 4; i++)
++		if (s.rd[i] != v[i] || s.wr[i] != v[i])
++			return -ESTALE;
++	return 0;
++}
++
++static int take_channel(struct pipe *p, struct device *dev)
++{
++	p->msg.client.dev = dev;
++	p->msg.client.tx_block = true;
++	p->msg.client.tx_tout = 100;
++	p->msg.chan = mbox_request_channel(&p->msg.client, 0);
++	return PTR_ERR_OR_ZERO(p->msg.chan);
++}
++
++static int sensor_index(struct pipe *p, struct iio_dev *indio)
++{
++	unsigned int i;
++
++	for (i = 0; i < NSENSOR; i++)
++		if (p->dev[i] == indio)
++			return i;
++	return -ENODEV;
++}
++
++/* A header that is not the one left by this reader: stop for good. */
++static void set_broken(struct pipe *p, const char *what, int ret)
++{
++	if (!p->broken)
++		dev_err(&p->dev[0]->dev, "hub session stopped: %s: %d\n", what, ret);
++	p->broken = p->failed = true;
++}
++
++/*
++ * A command that did not complete: the sensor may still run, so the rings
++ * are still read (DRAIN_MS), but no command is sent again.
++ */
++static void set_failed(struct pipe *p, const char *what, int ret)
++{
++	if (!p->failed)
++		dev_err(&p->dev[0]->dev, "hub command failed: %s: %d; no more commands\n",
++			what, ret);
++	p->failed = true;
++}
++
++static int handle_index(u16 handle)
++{
++	unsigned int i;
++
++	for (i = 0; i < NSENSOR; i++)
++		if (handles[i] == handle)
++			return i;
++	return -ENOENT;
++}
++
++/* Only a sensor that is on gets samples: after predisable no push. */
++static void ring1_byte(struct pipe *p, u8 b)
++{
++	const u8 *f = p->win.f;
++	int i, ret;
++
++	if (!roc1_frames_byte(&p->win, b, SHUB_DATA_FRAME))
++		return;
++	i = handle_index(get_unaligned_le16(f + 12));
++	if (get_unaligned_be32(f) != 0x7e7e7e7e || f[5] != 4 || f[10] != 0x81 || i < 0) {
++		roc1_frames_shift(&p->win);
++		return;
++	}
++	if (p->discard || !(p->active & BIT(i))) {
++		roc1_frames_reset(&p->win);
++		return;
++	}
++	ret = roc1_shub_frame(p->dev[i], f, SHUB_DATA_FRAME);
++	if (ret == -EBADMSG) {
++		p->bad++;
++		roc1_frames_shift(&p->win);
++		return;
++	}
++	roc1_frames_reset(&p->win);
++	if (ret)
++		p->dropped++; /* not newer than the last, not finite, or no room */
++	else
++		p->frames[i]++;
++}
++
++/* Read everything new on both RX rings; ring 1 samples go to IIO. */
++static int drain(struct pipe *p)
++{
++	struct roc1_rx_step st;
++	unsigned int r;
++	u32 c;
++	int ret;
++
++	if (!layout(p, p->off))
++		return -EPROTO;
++	for (r = 0; r < 2; r++) {
++		void __iomem *h = p->base + 4 + 32 * r + 16; /* RX: addr size rd wr */
++		void __iomem *data = p->base + 0x44 + (TX + RX) * r + TX;
++
++		ret = roc1_rx_step(&p->rx[r], readl(h + 8), readl(h + 12), RX, &st);
++		if (ret)
++			return ret;
++		for (c = st.from; c != st.to; c++) {
++			if (r)
++				ring1_byte(p, readb(data + c % RX));
++			else
++				p->ring0++;
++		}
++		if (st.store) {
++			writel(st.rd, h + 8);
++			if (readl(h + 8) != st.rd)
++				return -EIO;
++		}
++		roc1_rx_done(&p->rx[r], &st);
++		if (st.rdptr) {
++			ret = roc1_smsg_send(&p->msg, 4, 4, 2, r); /* PIPE EVENT RDPTR */
++			if (ret)
++				return ret;
++			p->rdptr++;
++		}
++	}
++	return 0;
++}
++
++static unsigned int poll_ms(struct pipe *p)
++{
++	unsigned int i, ms = 0;
++
++	if (p->broken)
++		return 0;
++	for (i = 0; i < NSENSOR; i++)
++		if (p->active & BIT(i) && (!ms || roc1_shub_period_ms(p->dev[i]) < ms))
++			ms = roc1_shub_period_ms(p->dev[i]);
++	return ms ?: (p->failed ? DRAIN_MS : 0);
++}
++
++static void poll_work(struct work_struct *work)
++{
++	struct pipe *p = container_of(to_delayed_work(work), struct pipe, poll);
++	unsigned int ms;
++	int ret;
++
++	mutex_lock(&p->lock);
++	ret = p->broken ? 0 : drain(p);
++	if (ret)
++		set_broken(p, "RX", ret);
++	ms = poll_ms(p);
++	if (ms)
++		queue_delayed_work(system_power_efficient_wq, &p->poll, msecs_to_jiffies(ms));
++	mutex_unlock(&p->lock);
++}
++
++/* Under lock. Samples queued before ENABLE are old: drop them. */
++static int start(struct pipe *p, unsigned int i)
++{
++	struct iio_dev *d = p->dev[i];
++	int ret;
++
++	if (p->failed)
++		return -EIO;
++	p->discard = true;
++	ret = drain(p);
++	p->discard = false;
++	if (ret) {
++		set_broken(p, "RX before ENABLE", ret);
++		return ret;
++	}
++	ret = command(p, handles[i], 2, roc1_shub_period_ms(d), &p->tx);
++	if (!ret)
++		ret = command(p, handles[i], 0, 0, &p->tx);
++	if (ret) {
++		set_failed(p, "BATCH/ENABLE", ret);
++	} else {
++		p->active |= BIT(i);
++		dev_info(&d->dev, "hub handle %u on, %u ms\n", handles[i],
++			 roc1_shub_period_ms(d));
++	}
++	mod_delayed_work(system_power_efficient_wq, &p->poll, 0);
++	return ret;
++}
++
++static int shub_postenable(struct iio_dev *indio)
++{
++	struct pipe *p = dev_get_drvdata(indio->dev.parent);
++	int i = sensor_index(p, indio), ret = 0;
++
++	if (i < 0)
++		return i;
++	mutex_lock(&p->lock);
++	if (p->adopted)
++		ret = start(p, i);
++	mutex_unlock(&p->lock);
++	return ret;
++}
++
++static int shub_predisable(struct iio_dev *indio)
++{
++	struct pipe *p = dev_get_drvdata(indio->dev.parent);
++	int i = sensor_index(p, indio), ret = 0;
++
++	if (i < 0)
++		return i;
++	mutex_lock(&p->lock);
++	if (p->active & BIT(i)) {
++		p->active &= ~BIT(i);
++		ret = p->failed ? -EIO : command(p, handles[i], 1, 0, &p->tx);
++		if (ret)
++			set_failed(p, "DISABLE", ret);
++		else
++			dev_info(&indio->dev, "hub handle %u off\n", handles[i]);
++	}
++	mutex_unlock(&p->lock);
++	return ret;
++}
++
++static const struct iio_buffer_setup_ops shub_setup = {
++	.postenable = shub_postenable,
++	.predisable = shub_predisable,
++};
++
++/*
++ * Sensors whose buffer is already enabled start now; the others start with
++ * their buffer. Once per boot.
++ */
++static ssize_t adopt_store(struct device *dev, struct device_attribute *attr,
++			   const char *buf, size_t len)
++{
++	struct pipe *p = dev_get_drvdata(dev);
++	u32 v[4], ring;
++	unsigned int i;
++	int ret;
++
++	/* Ring 1 is the firmware's sample ring (l_pmsys 0x2b8c). */
++	if (parse_token(p, buf, v, &ring) || ring != 1)
++		return -EINVAL;
++	if (atomic_xchg(&p->used, 1))
++		return -EALREADY;
++	ret = same_session(p, v);
++	if (!ret)
++		ret = take_channel(p, dev);
++	if (ret)
++		return ret;
++	mutex_lock(&p->lock);
++	p->tx = v[0];
++	p->rx[0] = (struct roc1_rx){ .rd = v[1], .cursor = v[1] };
++	p->rx[1] = (struct roc1_rx){ .rd = v[3], .cursor = v[3] };
++	p->adopted = true;
++	dev_info(dev, "hub session adopted: pa=%x tx=%x rx0=%x rx1=%x\n",
++		 AP + p->off, v[0], v[1], v[3]);
++	for (i = 0; i < NSENSOR && !ret; i++)
++		if (iio_buffer_enabled(p->dev[i]))
++			ret = start(p, i);
++	mutex_unlock(&p->lock);
++	return ret ? ret : len;
++}
++static DEVICE_ATTR_WO(adopt);
++
++static ssize_t session_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct pipe *p = dev_get_drvdata(dev);
++	ssize_t n;
++
++	mutex_lock(&p->lock);
++	n = sysfs_emit(buf, "adopted %d failed %d broken %d active %lx frames %llu %llu %llu bad %llu dropped %llu ring0 %llu rdptr %llu rd %x %x\n",
++		       p->adopted, p->failed, p->broken, p->active, p->frames[0],
++		       p->frames[1], p->frames[2], p->bad, p->dropped, p->ring0,
++		       p->rdptr, p->rx[0].rd, p->rx[1].rd);
++	mutex_unlock(&p->lock);
++	return n;
++}
++static DEVICE_ATTR_RO(session);
++
++static struct attribute *pipe_attrs[] = {
++	&dev_attr_adopt.attr, &dev_attr_session.attr, NULL
++};
++ATTRIBUTE_GROUPS(pipe);
++
++static int pipe_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *res, r;
++	struct indices a, b;
++	struct pipe *p;
++	u32 info[3], off;
++	unsigned int i;
++	int ret;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res || res->start != AP || resource_size(res) != POOL ||
++	    of_property_read_u32_array(dev->of_node, "sprd,smem-info", info, 3) ||
++	    info[0] != AP || info[1] != CM4 || info[2] != POOL)
++		return -EINVAL;
++	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	mutex_init(&p->lock);
++	INIT_DELAYED_WORK(&p->poll, poll_work);
++	r = *res;
++	r.flags |= IORESOURCE_MEM_NONPOSTED; /* vendor pgprot_noncached on arm64 */
++	p->pool = devm_ioremap_resource(dev, &r);
++	if (IS_ERR(p->pool))
++		return PTR_ERR(p->pool);
++	for (off = 0; off <= POOL - ALLOC; off += 8) {
++		if (!layout(p, off))
++			continue;
++		if (p->base)
++			return -EEXIST;
++		p->base = p->pool + off;
++		p->off = off;
++	}
++	if (!p->base)
++		return -ENOENT;
++	ret = snapshot(p, &a);
++	if (ret)
++		return ret;
++	msleep(100);
++	ret = snapshot(p, &b);
++	if (ret)
++		return ret;
++	for (i = 0; i < 4; i++) {
++		if (i % 2 ? a.rd[i] != b.rd[i] : a.wr[i] != b.wr[i])
++			return -ESTALE;
++		dev_info(dev, "pa=%x queue=%d rd=%x wr=%x new_bytes=%u\n",
++			 AP + p->off, i, b.rd[i], b.wr[i], b.wr[i] - a.wr[i]);
++	}
++	platform_set_drvdata(pdev, p);
++	for (i = 0; i < NSENSOR; i++) {
++		p->dev[i] = roc1_shub_register(dev, handles[i], &shub_setup);
++		if (IS_ERR(p->dev[i]))
++			return PTR_ERR(p->dev[i]);
++	}
++	return 0;
++}
++
++static const struct of_device_id pipe_of[] = {
++	{ .compatible = "jingpad,roc1-retained-pipe" }, {}
++};
++static struct platform_driver retained_driver = {
++	.probe = pipe_probe,
++	.driver = { .name = "roc1-retained", .of_match_table = pipe_of,
++		    .dev_groups = pipe_groups, .suppress_bind_attrs = true },
++};
++builtin_platform_driver(retained_driver);
+diff --git a/drivers/iio/roc1-sbuf-rx.h b/drivers/iio/roc1-sbuf-rx.h
+new file mode 100644
+index 0000000..893defc
+--- /dev/null
++++ b/drivers/iio/roc1-sbuf-rx.h
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * The AP side of one SBUF RX ring that the PM_SYS CM4 writes, with no
++ * mailbox interrupt on the AP. Plain logic without kernel calls, so that it
++ * can run on a host.
++ *
++ * The CM4 writer (l_pmsys 0x4f50, the same rules as the AP's vendor
++ * sbuf_write) waits while the ring is full (wr - rd >= size) until an
++ * EVENT RDPTR arrives, writes what fits (a frame can be split), and sends
++ * EVENT WRPTR only when its write found the ring empty (wr - rd == the
++ * bytes it just wrote). This reader never lets the ring go empty once a
++ * byte has arrived: rd stays one byte behind wr. So the CM4 sends one
++ * WRPTR mail per ring per session and none after it; nobody reads the AP
++ * outbox. A ring that was full gets EVENT RDPTR after rd moves.
++ */
++#ifndef ROC1_SBUF_RX_H
++#define ROC1_SBUF_RX_H
++
++#ifdef __KERNEL__
++#include <linux/errno.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#endif
++
++struct roc1_rx {
++	u32 rd;		/* the read index this reader stored last */
++	u32 cursor;	/* the next byte to parse: rd <= cursor <= wr */
++};
++
++struct roc1_rx_step {
++	u32 from, to;	/* parse bytes [from, to) */
++	u32 rd;		/* the read index to store */
++	bool store;	/* rd moves */
++	bool rdptr;	/* the ring was full: send EVENT RDPTR after the store */
++};
++
++/*
++ * One poll, with the ring's live RD and WR. -EPROTO: the header is not the
++ * one this reader left (another reader, a peer restart, a corrupt index).
++ */
++static inline int roc1_rx_step(const struct roc1_rx *s, u32 rd, u32 wr, u32 size,
++			       struct roc1_rx_step *st)
++{
++	if (rd != s->rd || wr - rd > size || s->cursor - rd > wr - rd)
++		return -EPROTO;
++	st->from = s->cursor;
++	st->to = wr;
++	st->rdptr = wr - rd == size;
++	st->store = wr - rd > 1;
++	st->rd = st->store ? wr - 1 : rd;
++	return 0;
++}
++
++static inline void roc1_rx_done(struct roc1_rx *s, const struct roc1_rx_step *st)
++{
++	s->cursor = st->to;
++	s->rd = st->rd;
++}
++
++/* A sliding window of the last LEN (<= 64) bytes that starts with 7e x 4. */
++struct roc1_frames {
++	unsigned int n;
++	u8 f[64];
++};
++
++/* True when the window holds LEN bytes: the caller checks the frame, then
++ * calls roc1_frames_reset (taken) or roc1_frames_shift (not a frame).
++ */
++static inline bool roc1_frames_byte(struct roc1_frames *a, u8 b, unsigned int len)
++{
++	if (a->n < 4 && b != 0x7e) {
++		a->n = 0;
++		return false;
++	}
++	a->f[a->n++] = b;
++	return a->n == len;
++}
++
++static inline void roc1_frames_shift(struct roc1_frames *a)
++{
++	memmove(a->f, a->f + 1, --a->n);
++}
++
++static inline void roc1_frames_reset(struct roc1_frames *a)
++{
++	a->n = 0;
++}
++#endif
+diff --git a/drivers/iio/roc1-shub.c b/drivers/iio/roc1-shub.c
+new file mode 100644
+index 0000000..51f0431
+--- /dev/null
++++ b/drivers/iio/roc1-shub.c
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* ROC1 sensor hub Type A events. No power, mailbox or SBUF ownership here. */
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iio/buffer.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/unaligned.h>
++#include "roc1-shub.h"
++
++struct shub_sensor {
++	u64 last_us;
++	unsigned int handle;
++	unsigned int period_ms;
++	struct iio_mount_matrix orientation;
++};
++
++static u16 checksum(const u8 *p, unsigned int n)
++{
++	u32 sum = 0;
++
++	while (n >= 2) {
++		sum += get_unaligned_be16(p);
++		p += 2;
++		n -= 2;
++	}
++	if (n)
++		sum += *p << 8;
++	while (sum >> 16)
++		sum = (sum & 0xffff) + (sum >> 16);
++	return ~sum;
++}
++
++/* Encode control only; a send completion is not a sensor acknowledgement. */
++int roc1_shub_command(u8 *f, size_t size, u8 handle, u8 subtype, u32 period_ms)
++{
++	unsigned int n = subtype == 2 ? 12 : 1;
++
++	if ((handle != 1 && handle != 4 && handle != 5 && handle != 8) ||
++	    subtype > 2 || (subtype == 2 && (period_ms < 10 || period_ms > 1000)))
++		return -EINVAL;
++	if (size < n + 12)
++		return -EMSGSIZE;
++	put_unaligned_be32(0x7e7e7e7e, f);
++	f[4] = handle;
++	f[5] = subtype;
++	put_unaligned_be16(n, f + 6);
++	put_unaligned_be16(checksum(f, 8), f + 8);
++	if (subtype == 2) {
++		put_unaligned_le32(period_ms, f + 10);
++		put_unaligned_le64(0, f + 14); /* no batching latency */
++	} else {
++		f[10] = 0xff;
++	}
++	put_unaligned_be16(checksum(f + 10, n), f + 10 + n);
++	return n + 12;
++}
++
++/* Convert Android binary32 to milli-units, toward zero, without kernel FP. */
++static int shub_milli(u32 bits, s32 *result)
++{
++	int exp = ((bits >> 23) & 255) - 127;
++	u64 mag;
++
++	if (exp > 21)
++		return -ERANGE;
++	if (exp < -10) {
++		*result = 0;
++		return 0;
++	}
++	mag = (u64)((bits & 0x7fffff) | BIT(23)) * 1000 >> (23 - exp);
++	if (mag > S32_MAX)
++		return -ERANGE;
++	*result = bits & BIT(31) ? -(s32)mag : (s32)mag;
++	return 0;
++}
++
++/*
++ * l_pmsys 0x14cba builds every sample in a zeroed 40-byte payload and sends
++ * it with length 40 (0x14d86): Type A (byte 1 = 32) plus 8 zero bytes.
++ */
++
++int roc1_shub_frame(struct iio_dev *indio, const u8 *f, size_t len)
++{
++	struct shub_sensor *s = iio_priv(indio);
++	const u8 *p;
++	s32 scan[6] __aligned(8) = {};
++	u64 us;
++	int i, ret;
++
++	if (len != SHUB_DATA_FRAME || get_unaligned_be32(f) != 0x7e7e7e7e ||
++	    f[5] != 4 || get_unaligned_be16(f + 6) != SHUB_DATA_PAYLOAD ||
++	    get_unaligned_be16(f + 8) != checksum(f, 8))
++		return -EBADMSG;
++	p = f + 10;
++	if (checksum(p, SHUB_DATA_PAYLOAD) != get_unaligned_be16(p + SHUB_DATA_PAYLOAD) ||
++	    p[0] != 0x81 || p[1] != 32 || get_unaligned_le16(p + 2) != s->handle ||
++	    get_unaligned_le64(p + 32))
++		return -EBADMSG;
++	us = get_unaligned_le64(p + 24);
++	if (!us || us <= s->last_us)
++		return -ESTALE;
++	for (i = 0; i < indio->num_channels - 1; i++) {
++		ret = shub_milli(get_unaligned_le32(p + 8 + 4 * i), &scan[i]);
++		if (ret)
++			return ret;
++	}
++	s->last_us = us;
++	return iio_push_to_buffers_with_ts(indio, scan, sizeof(scan), iio_get_time_ns(indio));
++}
++
++static const struct iio_mount_matrix *shub_matrix(const struct iio_dev *indio,
++						  const struct iio_chan_spec *ch)
++{
++	return &((struct shub_sensor *)iio_priv(indio))->orientation;
++}
++
++/* The board's mount-matrix (DT, on the pipe node) for the XYZ sensors. */
++static const struct iio_chan_spec_ext_info xyz_ext[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_TYPE, shub_matrix), {}
++};
++
++#define CH(t, mod, idx, ext) { .type = t, .modified = !!(mod), .channel2 = mod, \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE), \
++	.info_mask_shared_by_all = BIT(IIO_CHAN_INFO_SAMP_FREQ), .scan_index = idx, \
++	.scan_type = { .sign = 's', .realbits = 32, .storagebits = 32 }, .ext_info = ext }
++#define XYZ(t) { CH(t, IIO_MOD_X, 0, xyz_ext), CH(t, IIO_MOD_Y, 1, xyz_ext), \
++	CH(t, IIO_MOD_Z, 2, xyz_ext), IIO_CHAN_SOFT_TIMESTAMP(3) }
++static const struct iio_chan_spec acc[] = XYZ(IIO_ACCEL), gyro[] = XYZ(IIO_ANGL_VEL);
++static const struct iio_chan_spec light[] = { CH(IIO_LIGHT, 0, 0, NULL), IIO_CHAN_SOFT_TIMESTAMP(1) };
++/* Android proximity values are distances in cm, not ADC counts. */
++static const struct iio_chan_spec dist[] = { CH(IIO_DISTANCE, 0, 0, NULL), IIO_CHAN_SOFT_TIMESTAMP(1) };
++static const unsigned long xyz_mask[] = { 7, 0 }, scalar_mask[] = { 1, 0 };
++
++/* BATCH takes 10..1000 ms (roc1_shub_command); the C1 HAL clamps to 10. */
++#define SHUB_MIN_PERIOD_MS 40
++#define SHUB_MAX_PERIOD_MS 1000
++#define SHUB_DEFAULT_PERIOD_MS 200
++
++static int shub_read(struct iio_dev *indio, const struct iio_chan_spec *ch,
++		     int *val, int *val2, long mask)
++{
++	struct shub_sensor *s = iio_priv(indio);
++
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		*val = 0;
++		/* IIO distance is in metres. */
++		*val2 = ch->type == IIO_DISTANCE ? 10 : 1000;
++		return IIO_VAL_INT_PLUS_MICRO;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		*val = 1000;
++		*val2 = s->period_ms;
++		return IIO_VAL_FRACTIONAL;
++	default:
++		return -EINVAL;
++	}
++}
++
++/* The period goes to the hub with ENABLE, so it changes only while off. */
++static int shub_write(struct iio_dev *indio, const struct iio_chan_spec *ch,
++		      int val, int val2, long mask)
++{
++	struct shub_sensor *s = iio_priv(indio);
++	u64 uhz = (u64)val * 1000000 + val2;
++
++	if (mask != IIO_CHAN_INFO_SAMP_FREQ || val < 0 || val2 < 0 ||
++	    uhz < 1000000000ULL / SHUB_MAX_PERIOD_MS ||
++	    uhz > 1000000000ULL / SHUB_MIN_PERIOD_MS)
++		return -EINVAL;
++	if (!iio_device_claim_direct(indio))
++		return -EBUSY;
++	s->period_ms = DIV_ROUND_CLOSEST_ULL(1000000000ULL, uhz);
++	iio_device_release_direct(indio);
++	return 0;
++}
++
++static const struct iio_info shub_info = { .read_raw = shub_read, .write_raw = shub_write };
++
++unsigned int roc1_shub_handle(struct iio_dev *indio)
++{
++	return ((struct shub_sensor *)iio_priv(indio))->handle;
++}
++
++unsigned int roc1_shub_period_ms(struct iio_dev *indio)
++{
++	return ((struct shub_sensor *)iio_priv(indio))->period_ms;
++}
++
++struct iio_dev *roc1_shub_register(struct device *parent, unsigned int handle,
++				   const struct iio_buffer_setup_ops *setup)
++{
++	struct shub_sensor *s;
++	struct iio_dev *d;
++	int ret;
++
++	d = devm_iio_device_alloc(parent, sizeof(*s));
++	if (!d)
++		return ERR_PTR(-ENOMEM);
++	s = iio_priv(d);
++	s->handle = handle;
++	s->period_ms = SHUB_DEFAULT_PERIOD_MS;
++	if (handle < 5) {
++		/* Absent: identity. The accel and the gyro share the hub's frame. */
++		ret = iio_read_mount_matrix(parent, &s->orientation);
++		if (ret)
++			return ERR_PTR(ret);
++	}
++	switch (handle) {
++	case 1: d->channels = acc; d->name = "roc1-shub-accel"; break;
++	case 4: d->channels = gyro; d->name = "roc1-shub-gyro"; break;
++	case 5: d->channels = light; d->name = "roc1-shub-light"; break;
++	case 8: d->channels = dist; d->name = "roc1-shub-distance"; break;
++	default: return ERR_PTR(-EINVAL);
++	}
++	d->num_channels = handle < 5 ? ARRAY_SIZE(acc) : ARRAY_SIZE(light);
++	d->available_scan_masks = handle < 5 ? xyz_mask : scalar_mask;
++	d->info = &shub_info;
++	ret = devm_iio_kfifo_buffer_setup(parent, d, setup);
++	if (!ret)
++		ret = devm_iio_device_register(parent, d);
++	return ret ? ERR_PTR(ret) : d;
++}
+diff --git a/drivers/iio/roc1-shub.h b/drivers/iio/roc1-shub.h
+new file mode 100644
+index 0000000..c117a2d
+--- /dev/null
++++ b/drivers/iio/roc1-shub.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef ROC1_SHUB_H
++#define ROC1_SHUB_H
++
++#include <linux/types.h>
++
++int roc1_shub_command(u8 *frame, size_t size, u8 handle, u8 subtype, u32 period_ms);
++
++/* Every CM4 sample frame: 10-byte header, 40-byte payload, 2-byte checksum. */
++#define SHUB_DATA_PAYLOAD 40
++#define SHUB_DATA_FRAME (10 + SHUB_DATA_PAYLOAD + 2)
++
++struct device;
++struct iio_dev;
++struct iio_buffer_setup_ops;
++/*
++ * Register only handles verified in the inherited, configured PM_SYS session.
++ * SETUP (may be NULL) starts and stops the sensor with its IIO buffer.
++ */
++struct iio_dev *roc1_shub_register(struct device *parent, unsigned int handle,
++				   const struct iio_buffer_setup_ops *setup);
++unsigned int roc1_shub_handle(struct iio_dev *indio);
++/* BATCH period; sampling_frequency sets it while the buffer is off. */
++unsigned int roc1_shub_period_ms(struct iio_dev *indio);
++/* Serialized, complete, newly produced SBUF frame. Stop RX before teardown. */
++int roc1_shub_frame(struct iio_dev *indio, const u8 *frame, size_t len);
++#endif
+diff --git a/drivers/iio/roc1-smsg.c b/drivers/iio/roc1-smsg.c
+new file mode 100644
+index 0000000..01da50f
+--- /dev/null
++++ b/drivers/iio/roc1-smsg.c
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "roc1-smsg.h"
++
++int roc1_smsg_send(struct roc1_smsg *s, u8 channel, u8 type, u16 flag, u32 value)
++{
++	int ret;
++
++	if (!s->client.tx_block || !s->client.tx_tout)
++		return -EINVAL;
++	s->words[0] = channel | ((u32)type << 8) | ((u32)flag << 16);
++	s->words[1] = value;
++	ret = mbox_send_message(s->chan, s->words);
++	return ret < 0 ? ret : 0;
++}
+diff --git a/drivers/iio/roc1-smsg.h b/drivers/iio/roc1-smsg.h
+new file mode 100644
+index 0000000..b389eac
+--- /dev/null
++++ b/drivers/iio/roc1-smsg.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef ROC1_SMSG_H
++#define ROC1_SMSG_H
++#include <linux/mailbox_client.h>
++
++/*
++ * SIPC v2 mailbox transport. One serialized owner per mailbox core.
++ * Audio's dedicated 20-byte record transport is not SMSG.
++ */
++struct roc1_smsg {
++	struct mbox_client client;
++	struct mbox_chan *chan;
++	u32 words[2]; /* stays mapped through timeout/teardown */
++};
++int roc1_smsg_send(struct roc1_smsg *s, u8 channel, u8 type, u16 flag, u32 value);
++#endif

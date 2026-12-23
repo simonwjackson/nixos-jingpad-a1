@@ -52,6 +52,9 @@ try:
     pieces = [data[i : i + 65536] for i in range(0, len(data), 65536)]
     got = rescue.run("sha256sum", pieces).split()[0].decode()
     check(got == digest, "5 MB go in behind the command and arrive whole")
+    # More than the buffers of both ends hold, and a command that reads none of it.
+    stops("a command that stops before its input ends", "full disk", lambda: rescue.run("echo full disk; exit 1", pieces * 20))
+    stops("or in the middle", "full disk", lambda: rescue.run("head -c 9999999 >/dev/null; echo full disk; exit 1", pieces * 20))
     with open(WORK / "copy", "wb") as out:
         check(rescue.read_partition(str(WORK / "disk"), len(data), out, print) == digest, "a partition is compared")
     check((WORK / "copy").read_bytes() == data, "and copied byte for byte, also with an end inside it")

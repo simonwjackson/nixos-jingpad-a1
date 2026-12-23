@@ -34,8 +34,11 @@ pkgs.runCommand "jingpad-a1-vm-modules"
     CONFIG_USB_NET_CDCETHER=m
     CONFIG_USB_NET_RNDIS_HOST=m
     CONFIG_BRIDGE=m
+    # CONFIG_BRIDGE_IGMP_SNOOPING is not set
+    # CONFIG_USB_BELKIN is not set
+    # CONFIG_USB_ARMLINUX is not set
     EOF
-    sed -i 's/^ *CONFIG/CONFIG/' obj/.config
+    sed -i -E 's/^ +(CONFIG|#)/\1/' obj/.config
     kmake -s olddefconfig
     # A struct that changed would not fit the finished kernel.
     diff <(grep -v '=m$' obj/.config | grep ^CONFIG) <(grep ^CONFIG ${kernel}/config)

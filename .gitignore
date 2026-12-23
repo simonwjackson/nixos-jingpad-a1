@@ -1,0 +1,8 @@
+result
+result-*
+.worktree/
+out/
+firmware/
+*.img
+*.zip
+*.pem

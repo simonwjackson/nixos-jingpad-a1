@@ -63,11 +63,14 @@ healthy() {
   never 'pmic 1854'
   log "scanout@fb200000"
 }
-bomb() { # $1 = seconds that jp.bomb asked for
-  log "jingpad-bomb: PMIC watchdog resets the tablet in $1 s (ctrl 0xe)"
+bomb_writes() { # $1 = seconds that jp.bomb asked for
   # Before any driver: the first writes of all are the ones of the bomb.
   sed -n 1p "$out/$run/registers.log" | grep -q 'pmic 1bac = 0040' || fail "something came before the time bomb"
   reg "$(printf 'pmic 0044 = %04x' $(($1 * 32768 >> 16)))"
+}
+bomb() {
+  log "jingpad-bomb: PMIC watchdog resets the tablet in $1 s (ctrl 0xe)"
+  bomb_writes "$1"
   log "watchdog SC2730 PMIC watchdog inactive timeout $1"
 }
 
@@ -161,8 +164,10 @@ dtc -q -I dtb -O dtb -o "$out/panel.dtb" "$uboot"
 fdtput -t s "$out/panel.dtb" /chosen bootargs \
   "$(fdtget -t s "$uboot" /chosen bootargs | sed 's/lcd_rm69380_lattice_fpga_mipi_2k/lcd_of_another_tablet/')"
 start unknown uboot "$image" "$out/panel.dtb" "$ramdisk" "jp.bomb=120"
-log "jingpad-bomb: PMIC watchdog resets the tablet in 120 s (ctrl 0xe)"
-not 'VM: handoff yes|model JingLing JingPad A1'
+# Only our tree names the memory that survives a reset. So there is no log of this start,
+# and an empty one also shows that our tree was not taken. The registers are the proof.
+[ ! -s "$out/$run/console.log" ] || fail "there is a log, so the handoff was taken"
+bomb_writes 120
 # No supply, no charger, no display supply, no GPIO line, no panel.
 never 'pmic (18[3-9a-f]|19)|sc2703 |mmio 3207|mmio 2040'
 reset_normal

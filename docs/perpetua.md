@@ -62,7 +62,8 @@ this board (`sprd,ud710_3h10u`) and this panel. Three more things follow from it
   tree, arms the time bomb, writes its log into the memory that survives a reset, and
   resets the tablet.
 - **The vendor's tree, but not recognised.** `make-image.sh` puts `jp.bomb=120` into it,
-  so the tablet resets after two minutes.
+  so the tablet resets after two minutes. No log of such a start survives, because only
+  our tree names the memory for it.
 - **kexec.** The tree from `kexec --dtb` is used as it is.
 
 ## The device tree

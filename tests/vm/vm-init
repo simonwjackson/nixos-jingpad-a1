@@ -1,11 +1,12 @@
 #!/vm/busybox sh
 # Runs before the real /init, only in QEMU: it gives the machine a USB controller, and
 # makes the computer at the other end of the cable a port of a bridge to QEMU's network.
-# So a packet from outside goes through the real USB network of the tablet.
+# So a packet from outside goes through the real USB network of the tablet. There is no
+# /dev yet, so nothing here may use /dev/null.
 b=/vm/busybox
 $b mkdir -p /proc
 $b mount -t proc proc /proc
-for module in /vm/*.ko; do $b insmod "$module" || echo "<3>vm-init: no $module" > /proc/self/fd/1; done
+for module in /vm/*.ko; do $b insmod "$module" || echo "vm-init: no $module"; done
 (
   # bridge.ko makes this with a write, so no program for bridges is needed.
   $b mkdir -p /vm/sys
@@ -26,6 +27,6 @@ for module in /vm/*.ko; do $b insmod "$module" || echo "<3>vm-init: no $module" 
     done
     $b sleep 1
   done
-) < /dev/null > /dev/null 2>&1 &
+) < /vm-init > /vm/log 2>&1 &
 $b umount /proc
 exec /init

@@ -1,5 +1,5 @@
 # The finished boot images in QEMU, with the real kernel, ramdisk and NixOS (run.py).
-# Without KVM, so on any computer: it takes about ten minutes on a quiet one.
+# Without KVM, so on any computer: it takes about 50 minutes.
 {
   pkgs,
   tabletPkgs,

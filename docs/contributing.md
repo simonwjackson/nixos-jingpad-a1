@@ -71,7 +71,7 @@ NixOS and tools. The disk has sectors of 4096 bytes, the partition names of the 
 and an f2fs from the program version of Android 10. The test goes this way:
 
 1. start the rescue, look, back up, install, start NixOS, log in over the USB network,
-2. restart into NixOS from its own boot image,
+2. let NixOS write its boot image into `recovery`, and start from the bytes that are there,
 3. let one start fail, and find the rescue,
 4. remove NixOS, and compare every other partition with its state before.
 
@@ -80,7 +80,7 @@ After each step both an old and a new `fsck.f2fs` look at the f2fs.
 QEMU has no bootloader of the tablet, no PMIC, panel, GPU, touchscreen or Wi-Fi chip. So
 this says nothing about them.
 
-It needs no KVM, and takes 10 to 40 minutes.
+It needs no KVM and takes about 50 minutes. All of it passed on 2026-12-23 with Linux 7.3.6.
 
 ## A root image of the example
 

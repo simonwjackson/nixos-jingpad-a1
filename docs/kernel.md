@@ -5,7 +5,7 @@ it on x86_64 with GCC for arm64. All drivers are built in. The only modules are 
 Wi-Fi with Bluetooth, and the sound card for tests (`pkgs/modules`).
 
 ```sh
-nix build .#kernel          # about 20 minutes on 12 threads
+nix build .#kernel          # 11 and 19 minutes with 4 cores, two measured builds
 nix build .#checks.x86_64-linux.device-trees .#checks.x86_64-linux.kernel-config
 ```
 
@@ -23,6 +23,7 @@ work on them happened somewhere else, so three checks compare the result:
 | Device tree of the system | every property | the same, except the points in `tests/kernel/daily-differences.txt`. Each has its reason |
 | Device tree of the rescue | the tree of the one start from U-Boot | the same, with `tests/kernel/cold-differences.txt` |
 | Code of the drivers | read, without comments | the same. Parts that were only for debugging are gone |
+| Size | 41.6 MiB, with every platform | 27.4 MiB. It fits into both partitions |
 | Names in the finished kernel (`System.map`) | the list of the kernel that ran | every new name belongs to an option in `config/nixos.config`. Of the drivers for the tablet two are gone, both for tests |
 
 **Three things have never run on the tablet:**

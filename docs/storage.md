@@ -63,8 +63,7 @@ stop before the first write when
 ## Size and speed
 
 The size is fixed at the installation (`--gib`, 16 by default). To change it, save your
-data, then `jingpad remove` and `jingpad install`. The file is written in full once,
-because blocks that were never written read as something else for f2fs.
+data, then `jingpad remove` and `jingpad install`. The file is written in full once, so that every block of it has its fixed place.
 
 The root has no `discard`: a freed block inside the file must stay with the file.
 

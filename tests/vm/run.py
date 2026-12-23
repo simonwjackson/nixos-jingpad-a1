@@ -265,23 +265,39 @@ def look_at_nixos(m, first):
     m.ssh("iw reg set US; sleep 2; iw reg get | grep '^country US:'")
     # The firewall is there, and userdata cannot be mounted beside the root.
     m.ssh("iptables -S nixos-fw | grep -c usb0")
-    m.ssh("! mount -t f2fs /dev/disk/by-partlabel/userdata /mnt")
-    m.ssh("! dd if=/dev/zero of=/dev/disk/by-partlabel/prodnv bs=4096 count=1 conv=fsync")
-    m.ssh("nix-store --verify --check-contents 2>&1 | tail -n 2; nix-store -q --references /run/current-system > /dev/null")
+    # Without KVM udev can need minutes for these names. The reason counts, not the failure.
+    m.ssh("until [ -b /dev/disk/by-partlabel/userdata ] && [ -b /dev/disk/by-partlabel/prodnv ]; do sleep 2; done")
+    out = m.ssh("mount -t f2fs /dev/disk/by-partlabel/userdata /mnt 2>&1", check=False)
+    assert "Can't open blockdev" in out, out
+    out = m.ssh("dd if=/dev/zero of=/dev/disk/by-partlabel/prodnv bs=4096 count=1 conv=fsync 2>&1", check=False)
+    assert "Operation not permitted" in out, out
+    m.ssh("nix-store --verify --check-contents && nix-store -q --references /run/current-system > /dev/null")
     m.ssh("systemctl show jingpad-trial -p ActiveState --value | grep -x active; systemctl stop jingpad-trial")
-    print(m.ssh("jingpad-write-boot-image --compare recovery 2>&1", check=False))
-    if not first:
+    compare = "jingpad-write-boot-image --compare recovery 2>&1"
+    if first:
+        assert "has another boot image than this system" in m.ssh(compare, check=False)
+        # QEMU has another name for its machine, and the program wants a JingPad.
+        m.ssh("printf 'jingling,jingpad-a1\\0' > /root/model")
+        m.ssh("MODEL=/root/model jingpad-write-boot-image /run/current-system/jingpad-boot-image recovery")
+        out = m.ssh("dd if=/dev/zero of=/dev/disk/by-partlabel/recovery bs=4096 count=1 conv=fsync 2>&1", check=False)
+        assert "Operation not permitted" in out, out
+    else:
         assert m.ssh("cat /root/mark") == "still here"
+    assert "has the boot image of this system" in m.ssh(compare)
     print(m.ssh("uname -a; systemd-analyze"), flush=True)
 
 
-def later_starts(a):
-    with Machine(a, a.image, "system") as m:
+def later_starts(a, disk):
+    # What the bootloader would load: the bytes that NixOS wrote into the partition.
+    image = Path("from-recovery.img")
+    disk.copy_out("recovery", image)
+    assert image.read_bytes() == Path(a.image).read_bytes(), "recovery does not have the image of the system"
+    with Machine(a, image, "system") as m:
         look_at_nixos(m, first=False)
         # As if the next start never reached SSH.
         m.ssh("touch /var/lib/jingpad/start-attempt; sync; systemctl reboot", check=False)
         m.ended(600)
-    with Machine(a, a.image, "after-a-hang") as m:
+    with Machine(a, image, "after-a-hang") as m:
         m.jingpad("wait", "--seconds", 600)
         assert m.has("did not reach SSH")
         m.jingpad("start")
@@ -307,10 +323,11 @@ def main():
     a = parser.parse_args()
     disk = make_disk(a)
     untouched = ["miscdata", "prodnv", "wcnmodem", "persist", "boot", "recovery"]
-    before = {name: disk.digest(name) for name in [*untouched, "super"]}
+    # Every partition except userdata, misc, and the one that gets the boot image.
+    before = {name: disk.digest(name) for name in [*untouched, "super"] if name != "recovery"}
     first_start(a, disk, untouched)
     fsck(a, disk)
-    later_starts(a)
+    later_starts(a, disk)
     fsck(a, disk)
     remove(a, disk)
     assert {name: disk.digest(name) for name in before} == before, "a partition changed"

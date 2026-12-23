@@ -50,7 +50,8 @@ to a full display memory ("Display memory").
 | `files` | `jingpad-gpu-files`: takes the vendor's 31 GPU libraries out of the tablet's own storage |
 | `run` | `jingpad-gpu-run`: starts a program with the environment for all this |
 | `path-check` | `gpu-path-check`: walks the path step by step without taking the screen |
-| `denial/two-scanout-buffers.patch` | the patch for Denial |
+| `deniald`, `denial` | Denial 0.7.7: upstream's release, with its compositor built from source with `denial/two-scanout-buffers.patch`. The patch applies to 0.7.5 too |
+| `trial` | `jingpad-denial-trial`: Denial in place of the session on tty1, and back by itself |
 
 ## Use
 
@@ -92,7 +93,7 @@ A variable that is set already keeps its value.
 "Log" is the log of sway on this tablet with the vendor's driver on the vendor's
 4.14 kernel (2026-11-25). The driver version there is `1.11@5516664`, the same
 libraries as here. "Driver" is the source of the display driver in this
-repository. Denial is 0.7.7, smithay is its pinned commit `24647fc8`.
+repository (mainline). Denial is 0.7.7, smithay is its pinned commit `24647fc8`.
 
 | Need | Where | The tablet | Verdict |
 |---|---|---|---|
@@ -112,7 +113,7 @@ repository. Denial is 0.7.7, smithay is its pinned commit `24647fc8`.
 | XR30 or XR24 for scanout | `kms_state.rs`, `SCANOUT_FOURCCS` | Driver: XR24 only | Denial falls back to XR24 |
 | Framebuffers with a modifier | `kms_state.rs:1217` | Driver: linear only | Denial asks for linear; done so in the virtual machine |
 | Exact size | the atomic check of the driver | Driver: 1512x2072, pitch 6048, no scaling, no rotation, only the panel's one mode | Denial draws rotation itself |
-| Three buffers, six for a moment | `kms_state.rs`, `output_pool_length` | 64 MiB: room for five | the patch for Denial |
+| Three buffers, six for a moment | `kms_state.rs`, `output_pool_length` | room for five, on 4.14 for two | the patch for Denial |
 | Cursor plane | `hardware_cursor.rs` | none | Denial draws the cursor |
 | `GAMMA_LUT` | `gamma_control.rs` | Driver: refuses every table with `EINVAL` | leave night light, software dimming and colour profiles off |
 
@@ -129,24 +130,27 @@ from a test.
 
 ## Display memory
 
-The display takes buffers only from one region of 64 MiB. A full-screen buffer is
-12.0 MiB, so five fit.
+The display takes buffers only from one region of its own. A full-screen buffer is
+12,533,760 bytes.
 
-| Denial | Buffers | MiB |
+| | Mainline kernel here | The vendor's 4.14 |
 |---|---|---|
-| Normal | 3 | 35.9 |
-| Another virtual terminal and back, or screens configured again | 3 old + 3 new | 71.7 |
+| Region | 64 MiB | 36 MiB (`carveout_fb`) |
+| Taken by the kernel's own console | nothing | one buffer, from 1.65 s after the start on |
+| Buffers for a compositor | five | **two** |
+| Denial starts, it wants three | yes | only with our patch, with two |
+| Another virtual terminal and back, or screens configured again: a new pool beside the old one | only with our patch | no, the screen stays black. Do not do it |
 
-So the second case fails. Without the patch, after a switch to another virtual
-terminal and back the screen stays black: Denial tries again every 250 ms, for
-ever. With the patch it takes two buffers when there is no room for a third, and
-three again the next time. The cost: with two buffers Denial cannot start a frame
-while the one before is still waiting, so fast motion can lose frames until then.
+Without the patch, Denial stops at the third buffer, or, when it had a picture
+before, tries again every 250 ms for ever. With the patch it takes two when there is
+no room for a third, and three again the next time. The cost: with two buffers Denial
+cannot start a frame while the one before is still waiting, so fast motion can lose
+frames.
 
-Do not set `DENIAL_RENDER_AHEAD=1`: it takes four buffers.
+Do not set `DENIAL_RENDER_AHEAD=1`: it asks for four buffers.
 
-A region of 96 MiB in the device tree would make the patch unnecessary. That is
-not tried, and the display driver checks the addresses, so it must change too.
+A region of 96 MiB in the mainline device tree would make the patch unnecessary there.
+That is not tried, and the display driver checks the addresses, so it must change too.
 
 ## Programs
 
@@ -156,8 +160,8 @@ starts, and that is what we want here:
 
 - **OpenGL programs** draw with Mesa on the processor (llvmpipe).
 - **Denial's own programs** (Settings and others) are GPUI programs. They ask for
-  Vulkan on a GPU first, refuse a Vulkan that is software, and then take what is
-  there, OpenGL too. @SETTINGS@
+  Vulkan on a GPU first, refuse a Vulkan that is software, and then take OpenGL.
+  Settings does so in the virtual machine, and draws with Mesa on the processor.
 - **Android libraries in every program** is what a global installation would mean:
   bionic beside glibc in each browser. We do not do that.
 
@@ -170,21 +174,25 @@ two more parts, and neither is here:
   loader file for Linux and a layer that adds windows. Its libraries are not in the
   list of `jingpad-gpu-files`.
 
-`CONFIG_UDMABUF=y` in the kernel is needed for `--software`: Mesa's software
-renderer makes native fences only with `/dev/udmabuf`, and Denial ends without
-them.
+`--software` is something else: there Denial itself draws with Mesa on the processor.
+It needs a kernel with `CONFIG_UDMABUF=y` and Linux 6.0 or later. Mesa's software
+renderer makes its fences from `/dev/udmabuf`, and Denial ends at its first frame
+without fences. So it cannot work on the vendor's kernel.
 
 ## What is proven
 
 | Claim | How | Where |
 |---|---|---|
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
-| @SMALL@ | the same with a limit on the display's memory | `vm-small-memory` |
-| `gpu-path-check` passes from the first step to the last | the same machine | `tests/gpu/vm.nix` |
+| With 64 MiB, the picture comes back after another virtual terminal, and the pool goes 3, 2, 3 | the same with a limit on the display's memory | `vm-small-memory` |
+| Denial starts and goes on with room for two buffers, and without the system calls that the vendor's kernel does not have. A program moves on the screen and the two buffers take turns | the same, with a filter that gives `ENOSYS` | `vm-vendor-kernel` |
+| `jingpad-denial-trial` brings sway back when Denial's time is over, and when Denial ends, hangs, shows no frame, or the trial is stopped or killed | the same | `trial` |
+| `gpu-path-check` passes from the first step to the last | the same | all of them |
 | All 31 vendor libraries load through our libhybris, with nothing else of Android there | an arm64 computer | `tests/gpu/vendor-libraries.nix` |
 | The vendor's EGL opens a display for our GBM device, and ends with error `0x3001` and no crash, because that computer has no such GPU | the same | the same |
 | The EGL layer: functions, extensions, fences, errors | arm64, with a small stand-in for the vendor's library | `tests/gpu/android` |
-| The libraries come out of the stock system, and a wrong image gives an error | the stock ROM 1.0.0002.011 | `pkgs/gpu/files` |
+| The libraries come out of the stock system, and a wrong image gives an error | the stock ROM 1.0.0002.011 | by hand |
+| The service `jingpad-gpu`: libraries, links, driver, and an error for each that is missing | a sandbox with stand-ins for the driver | by hand |
 
 Not proven, because it needs the tablet:
 
@@ -192,125 +200,93 @@ Not proven, because it needs the tablet:
 - the frame time
 - the import of the buffers of client programs into the GPU
 - how long it runs without a fault
+- that the 4.14 display driver takes what Denial asks for. From its source: it names no
+  layout for its planes, and Denial then asks for a linear one, which the driver takes
 
-In the virtual machine, `--software` takes @SOFTWARE@ for a frame. That is a
-computer with another processor. The tablet will be slower.
+In the virtual machine, `--software` took 39 ms for a frame of the shell, the slowest 50
+ms (5 frames, 4 processors of a computer). The tablet will be slower.
 
 ## First trial on the tablet
 
-Keep a way in over SSH, and a way back: note how your present session starts.
-Everything here runs from a shell; nothing changes the next start.
-
-Go on to the next stage only when a stage passed.
-
-### 1. The driver
+`jingpad-denial-trial` does all of it. As root, over SSH, with the present session on
+tty1:
 
 ```sh
-systemctl status jingpad-gpu
-grep -E 'Driver Status|Firmware Status' /sys/kernel/debug/pvr/status
-jingpad-gpu-run --print
+jingpad-denial-trial start --for 180
 ```
 
-Pass: `PowerVR GPU ready on /dev/dri/renderD128`, both `OK`, and `--print` shows
-a card and a render node.
+1. It opens the GPU, and stops here when a device is missing. The session goes on.
+2. It keeps the tablet from going to sleep, and ends the session on tty1.
+3. It runs `gpu-path-check`: this GPU, these libraries and the display's memory, without
+   a compositor. **This is the most useful minute.** When a step fails, the trial ends.
+4. It starts Denial on tty1 with settings of its own: no lock, no dark screen, portrait.
+5. It looks for the first frame (60 s), takes a picture of the screen, and asks Denial
+   every 5 s whether it is there.
+6. It ends Denial and starts `getty@tty1` again. That also happens when Denial ends or
+   hangs, when the SSH connection is gone, and when the script itself is killed.
 
-| Failure | Next step |
+`TRIAL_RESET` names a program with `bomb SECONDS normal` and `defuse`, for a timer in the
+hardware that resets the tablet when the kernel hangs. Leave it out where the kernel
+feeds that timer itself, as the mainline kernel here does.
+
+The logs are in `/var/log/jingpad-denial-trial/last`:
+
+| File | Read it for |
 |---|---|
-| no GPU libraries | the partition `super` is not the stock one: `jingpad-gpu-files IMAGE /var/lib/jingpad/android` with an image of it |
-| `... is there already and is not a link` | a mounted Android system. Leave the module off. `jingpad-gpu-run` works with that system too |
-| firmware did not start | `ls -l /lib/firmware/rgx.fw.24.50.208.504`, `dmesg \| grep PVR` |
+| `result` | one line, `PASS` or `FAIL` and why |
+| `path-check.log` | the step that failed, and in the last line the time of a full frame |
+| `denial.log` | the lines below |
+| `first.png`, `end.png` | the screen, from Denial itself |
+| `before.txt`, `free.txt`, `first.txt`, `end.txt`, `after.txt` | what the kernel says about the display, its memory and the GPU. `HWR Event Count` must stay 0 |
+| `kernel.log` | faults of the GPU or the display |
 
-### 2. The path without a compositor
-
-The present session can go on. As the desktop user, who must be in the group
-`video`:
-
-```sh
-jingpad-gpu-run sh -c \
-  'GBM_DUMB_LOG=1 timeout 60 gpu-path-check "$DENIAL_DRM_DEVICE" "$DENIAL_RENDER_DEVICE"'
-```
-
-Pass: `gpu-path-check: PASS`, with `PowerVR Rogue GM9446` in one line and the time
-of a full frame in the last one. **This is the most useful minute of the trial.**
-It is the first time that this GPU draws through these packages. The step that
-fails names the part:
+When `gpu-path-check` fails:
 
 | Step | Part | Next step |
 |---|---|---|
-| `no GBM backend` | `GBM_BACKENDS_PATH` | compare with `--print` |
-| `no ... scanout buffer: Cannot allocate memory` | the present session holds the memory (three buffers of five) | stop it and run again over SSH |
-| `no ... scanout buffer: Permission denied` | the display's node | the user needs the group `video` |
+| `no GBM backend` | `GBM_BACKENDS_PATH` | compare with `jingpad-gpu-run --print` |
+| `no ... scanout buffer: Cannot allocate memory` | something else holds the display's memory | `free.txt`: which framebuffers are there? |
+| `Permission denied` | a device node | the user needs the group `video` |
 | `eglInitialize: error 0x3001` | the vendor's library does not find the GPU | `strace -f -e trace=openat,ioctl`: look for `/dev/dri/renderD*` and `/dev/pvr_sync`, and for `EACCES` |
 | it crashes in or before `eglInitialize` | libhybris | `coredumpctl debug`; run again with `HYBRIS_LOGGING_LEVEL=debug` |
-| `the renderer does not import the scanout buffer` | the driver's dma-buf import | `dmesg \| grep PVR` |
-| `the frame's fence does not signal` | the GPU stopped | `HWR Event Count` in `/sys/kernel/debug/pvr/status`. Restart the tablet before you go on |
+| `the renderer does not import the scanout buffer` | the driver's dma-buf import | `kernel.log`, lines with `PVR` |
+| `the frame's fence does not signal` | the GPU stopped | `HWR Event Count`. Restart the tablet before you go on |
 | `wrong pixels` | compression of frame buffers | `/vendor/etc/powervr.ini` must have `DisableFBCDC=1` |
 
-### 3. Denial
-
-Use a build of Denial with `pkgs/gpu/denial/two-scanout-buffers.patch`. Stop the
-present session, then on a virtual terminal as the desktop user:
-
-```sh
-export DENIAL_SHELL_PROFILE=mobile GBM_DUMB_LOG=1 DENIAL_RENDER_AUDIT=1
-jingpad-gpu-run denial-session --no-xwayland
-```
-
-`denial-session` looks for an Xwayland program also with `--no-xwayland`, so one
-must be in `PATH`. Leave night light off.
-
-`deniald` writes to the journal: `journalctl -f -t deniald`. In this order:
+What `denial.log` must have, in this order:
 
 | Line | Means | When it does not come |
 |---|---|---|
-| `connected KMS output ... width=1512 height=2072 refresh_millihz=49574` | it has the display | another session holds it, or `seatd`/logind gave no seat |
-| `gbm-dumb: new 1512x2072 XR24 ...`, three times, `now 3 buffers 35.9 MiB` | our backend gives the memory | `Cannot allocate memory`: a session before it still holds buffers |
-| `scene imported output-local scanout directly` | the GPU draws into display memory without a copy | it tries a copy and then Vulkan, and that will fail. Go back to stage 2 |
-| `created hardware GLES context` | contexts work | stage 2 |
-| `imported native output pools into Flutter EGL context` | Flutter's targets are ready | |
+| `connected KMS output ... width=1512 height=2072` | it has the display | no seat from logind |
+| `gbm-dumb: new 1512x2072 XR24 ...` | our backend gives the memory: three on mainline, two on 4.14 | `Cannot allocate memory` at the second: a session before it still holds buffers |
+| `scene imported output-local scanout directly` | the GPU draws into display memory without a copy | it tries a copy and then Vulkan, and that will fail |
+| `atomic TEST_ONLY accepted` | the display driver takes the buffer | the display driver refuses the shape, the layout or the address. `kernel.log` with `drm.debug=0x14` says which |
+| `created hardware shared GLES context role="Flutter raster"` | contexts work | |
 | `started Rust Flutter embedder` | the shell runs | |
-| no `could not create the required Flutter native fence` | fences work | stage 2, the fence step |
-
-Then look: `/sys/kernel/debug/dri/*/state` must show a framebuffer
-`allocated by = deniald` that changes. The panel itself stays dark until somebody
-raises the backlight limit. The shell locks and turns the screen off after 30 s
-without a touch.
-
-Next, one at a time: a touch; the screen off and on; `chvt 2` and back (the
-journal then shows `the display's memory has no room for the whole output pool`,
-once, and the picture comes back); a program; 30 minutes of use with a look at
-`HWR Event Count`, which must stay 0.
+| ` presentations=` above 0 | a frame was on the display | fences: `could not export the required Flutter native fence` |
 
 | Likely failure, most likely first | Next step |
 |---|---|
 | a crash inside a vendor library | `coredumpctl debug`. The thread pointer hazard above is the first suspect: compare with `gpu-path-check`, which has other thread variables |
-| the picture is there, and wrong or torn | `--flutter-offscreen-blit`: Flutter draws into the GPU's own memory first |
+| the 4.14 display driver refuses Denial's first commit | the same trial on mainline, whose driver we know better |
+| the picture is there, and wrong or torn | `--flutter-offscreen-blit` for `deniald`: Flutter draws into the GPU's own memory first |
 | programs show nothing | their buffers do not import. `LIBGL_ALWAYS_SOFTWARE=1` for the program uses shared memory |
-| the screen stays black after it was off | `journalctl -t deniald \| grep -e gbm-dumb -e topology` |
-| frames are slow | `DENIAL_RENDER_AUDIT=1` prints times. The clock is at its lowest step |
+| frames are slow | `denial.log` has the times. The clock is at its lowest step on mainline |
 
-### 4. When the GPU path fails
+After a `PASS`, one at a time: a touch; the screen off and on; a program; and 30
+minutes (`--for 1800`) with a look at `HWR Event Count`. Another virtual terminal and
+back only on mainline.
 
-`jingpad-gpu-run --software denial-session --no-xwayland --software-rendering`
-shows whether everything except the GPU works: display, touch, shell. It needs
-`/dev/udmabuf`. Expect some frames per second, not a usable tablet.
+**On which kernel first?** The packages work the same on both. On 4.14 libhybris uses the
+tablet's own ion library, and Denial gets two buffers. On mainline it gets three.
 
-### 5. Back
+When the GPU path fails on mainline, `jingpad-gpu-run --software denial-session
+--no-xwayland --software-rendering` shows whether everything else works: display, touch,
+shell. Expect some frames per second.
 
-End Denial (`loginctl terminate-session`, or `systemctl restart getty@tty1`) and
-start the session that you had. sway needs patches to wlroots for the GPU, which
-are not here. Without them it works on the processor:
-`WLR_RENDERER=pixman WLR_DRM_DEVICES=/dev/dri/cardN sway`, where `cardN` is the
-card in `jingpad-gpu-run --print`.
-
-If Denial left the GPU in a bad state (`HWR Event Count` above 0, or
-`gpu-path-check` fails now and passed before), restart the tablet.
-
-## On the vendor's 4.14 kernel
-
-The same packages, with `/dev/ion` in place of `ion-on-dma-heaps`. Not tried. The
-display's memory there is 36 MiB by our notes, and three buffers take 35.9 MiB.
-Whether they fit is not known.
+sway needs patches to wlroots for this GPU, which are not here. Without them it works on
+the processor: `WLR_RENDERER=pixman WLR_DRM_DEVICES=/dev/dri/cardN sway`, where `cardN` is
+the card in `jingpad-gpu-run --print`.
 
 ## Licences
 

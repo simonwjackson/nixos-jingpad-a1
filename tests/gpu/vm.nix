@@ -28,6 +28,8 @@ let
   session = pkgs.writeShellScript "denial-test-session" ''
     mkdir -p ~/.config/denial
     touch ~/.config/denial/welcome # no first-run window over the home screen
+    # Without a lock and a dark screen after 30 s.
+    install -m644 ${../../pkgs/gpu/trial/settings.json} ~/.config/denial/settings.json
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Denial
     export DENIAL_SHELL_PROFILE=mobile DENIAL_NO_VULKAN=1 DENIAL_PLANES=off
     export DENIAL_RENDER_AUDIT=1 GBM_DUMB_LOG=1
@@ -64,7 +66,7 @@ let
 
     with subtest("the same without /dev/udmabuf, as on a kernel without CONFIG_UDMABUF"):
         machine.succeed("rm /dev/udmabuf; echo software > /run/denial-mode; systemctl restart getty@tty1")
-        machine.wait_until_succeeds("journalctl -b --no-pager -o cat -t deniald | grep 'could not create the required Flutter native fence'", timeout=120)
+        machine.wait_until_succeeds("journalctl -b --no-pager -o cat -t deniald | grep 'could not export the required Flutter native fence'", timeout=120)
   '';
   smallMemory = ''
     def pools():
@@ -91,7 +93,7 @@ let
         assert "no room for the whole output pool" in journal
         # A still screen draws nothing, so let a program move something.
         machine.succeed("systemd-run --user -M tablet@ --setenv=WAYLAND_DISPLAY=wayland-1 --unit=gears ${pkgs.mesa-demos}/bin/es2gears_wayland")
-        machine.sleep(3) # the shell turns the screen off after 30 s
+        machine.sleep(3)
         shown = machine.succeed("for i in $(seq 60); do grep -m1 'fb=' /sys/kernel/debug/dri/vkms/state; sleep 0.02; done").split()
         changes = sum(1 for old, new in zip(shown, shown[1:]) if old != new)
         print("framebuffers on the display:", set(shown), "changes in 60 looks:", changes)
@@ -170,7 +172,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"echo {mode} > /run/denial-mode; systemctl restart getty@tty1")
         try:
             machine.wait_until_succeeds("grep -q 'allocated by = deniald' /sys/kernel/debug/dri/vkms/framebuffer", timeout=120)
-            # The shell fades in. After 30 s without input it locks the screen.
+            # The shell fades in.
             machine.sleep(15)
             keep(f"{mode}-kms-state.txt", "cat /sys/kernel/debug/dri/vkms/state /sys/kernel/debug/dri/vkms/framebuffer")
             keep(f"{mode}-maps.txt", "grep -h -e gbm -e gallium -e EGL /proc/$(pgrep -x deniald)/maps | awk '{print $6}' | sort -u")

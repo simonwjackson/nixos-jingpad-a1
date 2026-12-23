@@ -11,6 +11,13 @@ in
   # A program, for an arm64 machine with the vendor's libraries in a directory.
   vendor-libraries = pkgs.callPackage ./vendor-libraries.nix { inherit gpu; };
 
-  # Needs KVM.
+  # These need KVM. The second one compiles Denial's compositor.
   vm = import ./vm.nix { inherit pkgs; };
+  vm-small-memory = import ./vm.nix {
+    inherit pkgs;
+    displayMiB = 64;
+    denial = pkgs.callPackage ./denial-release.nix {
+      deniald = pkgs.callPackage ./deniald-patched.nix { };
+    };
+  };
 }

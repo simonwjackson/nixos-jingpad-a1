@@ -26,6 +26,8 @@
   systemd,
   vulkan-loader,
   wayland,
+  # Another build of the same version's compositor.
+  deniald ? null,
 }:
 let
   version = "0.7.7";
@@ -78,6 +80,7 @@ stdenvNoCC.mkDerivation {
     done
     cp -a unpacked/usr/. $out/
     cp -a unpacked/etc $out/etc
+    ${lib.optionalString (deniald != null) "install -m755 ${deniald}/bin/deniald $out/bin/deniald"}
     # A user unit and D-Bus service per program; the test needs the target only.
     substituteInPlace $out/lib/systemd/user/*.service $out/share/dbus-1/services/*.service \
       --replace-fail /usr/bin $out/bin

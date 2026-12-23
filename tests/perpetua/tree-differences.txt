@@ -1,0 +1,10 @@
+# The tree of linux-perpetua against the one that ran on the tablet after a kexec from
+# the vendor's kernel (../kernel/reference/daily.dts). PATTERN | REASON
+# (../kernel/compare-dtb.py). Regulators cannot have a reason.
+
+/chosen:#address-cells | Only for a framebuffer node under /chosen. That tree had already lost its own.
+/chosen:#size-cells | The same.
+/chosen:ranges | The same.
+/chosen:bootargs | kexec writes its own. For a start from U-Boot they come from here, as in ../kernel/reference/cold.dts.
+/chosen/fdt-handoff | How the kernel recognises the vendor's tree (../../docs/perpetua.md).
+/reserved-memory/sysdump@85500000 | U-Boot puts the initramfs there. The tree of the one start from U-Boot has it out too.

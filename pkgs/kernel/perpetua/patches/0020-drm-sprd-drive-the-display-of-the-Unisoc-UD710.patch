@@ -1,6 +1,6 @@
-From 2dffd253dec56a9c459ca6a418cb120c6a463028 Mon Sep 17 00:00:00 2001
+From e40d508402b7a0fd761bdb721ef7a8d469cb1b60 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:42 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] drm/sprd: drive the display of the Unisoc UD710
 
 The driver in the tree was written for the SC9863A, which no board here

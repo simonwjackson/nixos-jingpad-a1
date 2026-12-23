@@ -1,0 +1,48 @@
+#!/bin/busybox sh
+# The user space of the virtual tablet: say what the kernel found, then end the way
+# that "vm.end=" on the command line names. "say" goes to the kernel log and to the
+# serial port.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t debugfs debug /sys/kernel/debug
+mkdir -p /run
+say() { echo "VM: $*" > /dev/kmsg; }
+sleep 3 # deferred probes and what runs in the background
+say "init on $(uname -r), model $(tr -d '\0' < /proc/device-tree/model)"
+say "handoff $([ -e /proc/device-tree/chosen/linux,fdt-handoff ] && echo yes || echo no)"
+say "cmdline $(cat /proc/cmdline)"
+say "cpus $(cat /sys/devices/system/cpu/online)"
+grep -iE 'system ram|kernel|reserved' /proc/iomem | while read -r l; do say "iomem $l"; done
+for d in /sys/bus/platform/drivers/*/*; do
+  [ -L "$d" ] && [ -e "$d/uevent" ] && say "bound $(basename "$(dirname "$d")") ${d##*/}"
+done
+for d in /sys/bus/i2c/drivers/*/* /sys/bus/spi/drivers/*/* /sys/bus/mipi-dsi/drivers/*/*; do
+  [ -L "$d" ] && [ -e "$d/uevent" ] && say "bound $(basename "$(dirname "$d")") ${d##*/}"
+done
+say "deferred $(cut -f1 /sys/kernel/debug/devices_deferred | tr '\n' ' ')"
+for r in /sys/class/regulator/*; do
+  say "regulator $(cat "$r/name") $(cat "$r/state" 2>/dev/null) $(cat "$r/microvolts" 2>/dev/null)"
+done
+W=/sys/class/watchdog/watchdog0
+say "watchdog $(cat $W/identity) $(cat $W/state) timeout $(cat $W/timeout) left $(cat $W/timeleft)"
+grep -E 'gpio-(11|115|50|60|72|73) ' /sys/kernel/debug/gpio | while read -r l; do say "gpio $l"; done
+say "backlight $(cat /sys/class/backlight/jingpad-oled/max_brightness /sys/class/backlight/jingpad-oled/brightness 2>/dev/null | tr '\n' ' ')"
+for p in /sys/class/power_supply/*; do say "supply ${p##*/} $(cat "$p/online" "$p/status" "$p/input_current_limit" 2>/dev/null | tr '\n' ' ')"; done
+say "heaps $(ls /dev/dma_heap | tr '\n' ' ')"
+say "drm $(ls /dev/dri 2>/dev/null | tr '\n' ' ') $(cat /sys/class/drm/card*-DSI-1/modes 2>/dev/null)"
+say "input $(sed -n 's/^N: Name=//p' /proc/bus/input/devices | tr '\n' ' ')"
+
+[ ! -x /extra ] || /extra
+end=$(sed -n 's/.*vm\.end=\([a-z]*\).*/\1/p' /proc/cmdline)
+say "end ${end:-hang}"
+case "$end" in
+  reboot) reboot -f ;;
+  poweroff) poweroff -f ;;
+  panic) echo c > /proc/sysrq-trigger ;;
+  # Open the watchdog as systemd does and feed it once: the deadline becomes 5 s.
+  feed) exec watchdog -F -T 5 -t 60 /dev/watchdog0 ;;
+esac
+# "hang": nobody feeds the PMIC watchdog, so the deadline ends this.
+while :; do sleep 60; done

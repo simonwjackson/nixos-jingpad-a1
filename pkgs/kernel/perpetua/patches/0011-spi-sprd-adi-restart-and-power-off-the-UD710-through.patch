@@ -1,6 +1,6 @@
-From 52c856dc38fba5676dccb37a5d64be620b940487 Mon Sep 17 00:00:00 2001
+From ee3bcd88844feb56a2d634b9483a6df91b2c6c70 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] spi: sprd-adi: restart and power off the UD710 through its
  PMIC
 

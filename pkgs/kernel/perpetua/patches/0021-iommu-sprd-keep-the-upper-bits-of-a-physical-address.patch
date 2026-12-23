@@ -1,6 +1,6 @@
-From 946b6bfcb6eb35c3cb5cd0747d7b7084d587c6dd Mon Sep 17 00:00:00 2001
+From 5a7d4ca1217b2be2edd30443989bc9c96d172998 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:42 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] iommu: sprd: keep the upper bits of a physical address
 
 sprd_iommu_map() cuts the address to 32 bits before it shifts it to a page

@@ -1,6 +1,6 @@
-From a996731ca9f53e1eaed1f6ea784e7ae32af31e12 Mon Sep 17 00:00:00 2001
+From cd567a4db7c5f662591614a131e03e6fa80530e5 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] clk: sprd: add the clocks of the Unisoc UD710
 
 The vendor's driver already uses the macros of this directory. What

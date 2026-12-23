@@ -56,6 +56,12 @@
 			stock-bootargs = "lcd_name=lcd_rm69380_lattice_fpga_mipi_2k";
 			keep-initrd;
 			/*
+			 * Every unit has the 8 GiB and the reservations below.
+			 * Without U-Boot's tree there is no initramfs, but jp.bomb
+			 * and ramoops work.
+			 */
+			boot-without-stock;
+			/*
 			 * Why U-Boot started, and what a boot image may set in
 			 * the vendor's tree that it carries. That tree has its
 			 * own root=, init= and loglevel=, for another system.

@@ -1,22 +1,25 @@
-From b4901cb11443b6cd6c8ce6155b538f62efa1a0f3 Mon Sep 17 00:00:00 2001
+From 4066e217a3a3a081b7559a3dd36b98e4eebb0906 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
-Subject: [PATCH] devices/boot: android-v2: take the page size of a raw
- template
+Date: Wed, 23 Dec 2026 10:51:46 -0700
+Subject: [PATCH] devices/boot: android-v2: support 2048-byte pages and a new
+ DTB for a raw template
 
 The path for a template with an uncompressed kernel only accepts 4096-byte
 pages, although the other path already takes both sizes that Android header
 version 2 allows. Unisoc bootloaders use 2048. Read it from the template
 and align the kernel, the ramdisk and the DTB with it.
 
+Write the size of the DTB into the header too. The template's size was kept,
+so a DTB from --dtb of another size failed the tool's own check.
+
 A tail stays limited to 4096-byte pages: Linux mounts it from the
 partition and needs that alignment.
 ---
- devices/boot/android-v2 | 26 +++++++++++++++-----------
- 1 file changed, 15 insertions(+), 11 deletions(-)
+ devices/boot/android-v2 | 27 ++++++++++++++++-----------
+ 1 file changed, 16 insertions(+), 11 deletions(-)
 
 diff --git a/devices/boot/android-v2 b/devices/boot/android-v2
-index 0e33ca3..ef4ea78 100755
+index 0e33ca3..344ca42 100755
 --- a/devices/boot/android-v2
 +++ b/devices/boot/android-v2
 @@ -243,8 +243,8 @@ def parse_raw_layout(data, path):
@@ -70,7 +73,7 @@ index 0e33ca3..ef4ea78 100755
  
      if dtb is None:
          dtb_data = stock[layout['dtb_offset']:
-@@ -308,7 +312,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
+@@ -308,9 +312,10 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
      vbmeta = stock[layout['vbmeta_offset']:
                     layout['vbmeta_offset'] + layout['vbmeta_size']]
  
@@ -78,8 +81,11 @@ index 0e33ca3..ef4ea78 100755
 +    header = bytearray(stock[:pagesize])
      struct.pack_into('<I', header, 8, len(img))
      struct.pack_into('<I', header, 16, len(initrd))
++    struct.pack_into('<I', header, 1648, len(dtb_data))
      if append:
-@@ -325,7 +329,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
+         cmdline = bytes(header[64:576]).split(b'\0', 1)[0].decode()
+         cmdline = f'{cmdline} {append}'.strip()
+@@ -325,7 +330,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
  
      body = bytes(header)
      for data in (img, initrd, dtb_data):
@@ -88,7 +94,7 @@ index 0e33ca3..ef4ea78 100755
      body += tail
      body += trailer
      original_size = len(body)
-@@ -358,8 +362,8 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
+@@ -358,8 +363,8 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
              fail(f'{output}: the unpacked ramdisk differs')
          if (unpacked / 'dtb').read_bytes() != dtb_data:
              fail(f'{output}: the unpacked DTB differs')
@@ -99,7 +105,7 @@ index 0e33ca3..ef4ea78 100755
          if tail and packed[start:start + len(tail)] != tail:
              fail(f'{output}: the tail is not after the DTB')
          if trailer and packed[start + len(tail):
-@@ -378,7 +382,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
+@@ -378,7 +383,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
              'original_image_size': original_size,
              'vbmeta_offset': vbmeta_offset,
              'header_version': 2,

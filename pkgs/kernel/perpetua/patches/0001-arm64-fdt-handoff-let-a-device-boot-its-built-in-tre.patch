@@ -1,6 +1,6 @@
-From 90ce8ced400352c30128a60841e6ac1ef55dc13f Mon Sep 17 00:00:00 2001
+From cfdd08236e7ce2ce3fc3dd9e8184859c55d1e823 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] arm64: fdt-handoff: let a device boot its built-in tree alone
 
 When the handoff fails, the kernel stops before it has a console, a

@@ -1,6 +1,6 @@
-From e37b6354229260929ee6a14dbc99571fea3d81c6 Mon Sep 17 00:00:00 2001
+From b573ff48424837dba2e95317caa399649e257f65 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] clk: sprd: count integer-mode PLL steps in MHz
 
 Without the fractional part, _sprd_pll_recalc_rate() multiplies the

@@ -1,6 +1,6 @@
-From c51b9e74601e39132529f06b4cc776f497c076f8 Mon Sep 17 00:00:00 2001
+From e64090a1a379559f58a8b55ac35a99d93f921de2 Mon Sep 17 00:00:00 2001
 From: "Simon W. Jackson" <simon@simonwjackson.io>
-Date: Wed, 23 Dec 2026 10:41:41 -0700
+Date: Wed, 23 Dec 2026 10:51:46 -0700
 Subject: [PATCH] gpio: sprd: add get_direction()
 
 The driver sets the direction of a line but gives gpiolib no way to read it

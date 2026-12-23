@@ -1,0 +1,200 @@
+Subject: [PATCH 1/3] common: read properties from files when Android's init is
+ not there
+
+Since Android 8, bionic reads properties from memory that init shares in
+/dev/__properties__, and libhybris leaves that to bionic. A system that
+mounts Android's libraries but never runs its init has no such memory: the
+first read, in hw_get_module(), ends in a null pointer.
+
+Hook the readers in that case only and answer from /system/build.prop, as
+for older versions of Android.
+---
+ hybris/common/hooks.c | 147 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 147 insertions(+)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index 67bbf31..9a64095 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -2303,6 +2303,135 @@ int _hybris_hook___system_property_get(const char *name, const char *value)
+     return my_property_get(name, (char*) value, NULL);
+ }
+ 
++/*
++ * Properties without Android's init.
++ *
++ * Since Android 8, bionic reads properties from memory that Android's init
++ * shares in /dev/__properties__. On a system that never runs that init there
++ * is no such memory, and bionic's reader follows a null pointer. Then answer
++ * from the property files instead, like the hooks for older versions do.
++ *
++ * A property found once stays the same for the life of the process: nothing
++ * can set one. The list below therefore only grows, and a caller may keep the
++ * address of an entry, as it may with bionic's.
++ */
++#define PROP_FILE_LINE_MAX 1024 /* the longest line that cache.c reads */
++
++struct file_property {
++    struct file_property *next;
++    char *value;
++    char name[];
++};
++
++static struct file_property *file_properties;
++static pthread_mutex_t file_properties_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static const void *file_property_find(const char *name)
++{
++    char value[PROP_FILE_LINE_MAX] = "";
++    struct file_property *property;
++
++    TRACE_HOOK("name '%s'", name);
++
++    /* my_property_get() is not safe for threads either. */
++    pthread_mutex_lock(&file_properties_lock);
++    for (property = file_properties; property; property = property->next)
++        if (!strcmp(property->name, name))
++            break;
++    if (!property && my_property_get(name, value, "") > 0) {
++        size_t length = strlen(name) + 1;
++
++        property = malloc(sizeof(*property) + length);
++        if (property) {
++            memcpy(property->name, name, length);
++            property->value = strdup(value);
++            if (!property->value) {
++                free(property);
++                property = NULL;
++            }
++        }
++        if (property) {
++            property->next = file_properties;
++            file_properties = property;
++        }
++    }
++    pthread_mutex_unlock(&file_properties_lock);
++
++    return property;
++}
++
++static void file_property_read_callback(const void *pi,
++    void (*callback)(void *cookie, const char *name, const char *value, uint32_t serial),
++    void *cookie)
++{
++    const struct file_property *property = pi;
++
++    callback(cookie, property->name, property->value, 0);
++}
++
++/* The two old readers give the caller's buffer PROP_VALUE_MAX bytes. */
++static int file_property_read(const void *pi, char *name, char *value)
++{
++    const struct file_property *property = pi;
++
++    if (name) {
++        strncpy(name, property->name, PROP_NAME_MAX - 1);
++        name[PROP_NAME_MAX - 1] = '\0';
++    }
++    strncpy(value, property->value, PROP_VALUE_MAX - 1);
++    value[PROP_VALUE_MAX - 1] = '\0';
++
++    return strlen(value);
++}
++
++static int file_property_get(const char *name, char *value)
++{
++    const void *property = file_property_find(name);
++
++    if (property)
++        return file_property_read(property, NULL, value);
++    value[0] = '\0';
++
++    return 0;
++}
++
++static int file_property_foreach(void (*propfn)(const void *pi, void *cookie), void *cookie)
++{
++    TRACE_HOOK("propfn %p cookie %p", propfn, cookie);
++
++    return 0;
++}
++
++static uint32_t file_property_serial(const void *pi)
++{
++    return 0;
++}
++
++static uint32_t file_property_area_serial(void)
++{
++    return 0;
++}
++
++/* Nothing changes, so a wait ends without news. Callers ask again in a loop:
++ * take the time they allow, and a second when they would wait for ever. */
++static int file_property_wait(const void *pi, uint32_t old_serial, uint32_t *new_serial,
++                              const struct timespec *relative_timeout)
++{
++    const struct timespec second = { .tv_sec = 1 };
++
++    TRACE_HOOK("pi %p", pi);
++    nanosleep(relative_timeout ? relative_timeout : &second, NULL);
++
++    return 0;
++}
++
++static int file_property_set(const char *name, const char *value)
++{
++    TRACE_HOOK("name '%s' value '%s'", name, value);
++
++    return -1;
++}
++
+ int _hybris_hook_property_get(const char *key, char *value, const char *default_value)
+ {
+     TRACE_HOOK("key '%s' value '%s' default value '%s'",
+@@ -3417,6 +3546,19 @@ static struct _hook hooks_p[] = {
+     HOOK_DIRECT_NO_DEBUG(pthread_setschedprio),
+ };
+ 
++/* For Android 8 and later when Android's init is not there. */
++static struct _hook hooks_file_properties[] = {
++    HOOK_TO(__system_property_find, file_property_find),
++    HOOK_TO(__system_property_read_callback, file_property_read_callback),
++    HOOK_TO(__system_property_read, file_property_read),
++    HOOK_TO(__system_property_get, file_property_get),
++    HOOK_TO(__system_property_foreach, file_property_foreach),
++    HOOK_TO(__system_property_serial, file_property_serial),
++    HOOK_TO(__system_property_area_serial, file_property_area_serial),
++    HOOK_TO(__system_property_wait, file_property_wait),
++    HOOK_TO(__system_property_set, file_property_set),
++};
++
+ static int hook_cmp(const void *a, const void *b)
+ {
+     return strcmp(((struct _hook*)a)->name, ((struct _hook*)b)->name);
+@@ -3516,6 +3658,7 @@ static void* __hybris_get_hooked_symbol(const char *sym, const char *requester)
+     static int sorted = 0;
+     static intptr_t counter = -1;
+     static int do_print_unhooked = -1;
++    static int have_property_area = 0;
+     void *found = NULL;
+     struct _hook key;
+     int sdk_version = -1;
+@@ -3542,6 +3685,8 @@ static void* __hybris_get_hooked_symbol(const char *sym, const char *requester)
+         qsort(hooks_mm, HOOKS_SIZE(hooks_mm), sizeof(hooks_mm[0]), hook_cmp);
+         qsort(hooks_n, HOOKS_SIZE(hooks_n), sizeof(hooks_n[0]), hook_cmp);
+         qsort(hooks_p, HOOKS_SIZE(hooks_p), sizeof(hooks_p[0]), hook_cmp);
++        qsort(hooks_file_properties, HOOKS_SIZE(hooks_file_properties), sizeof(hooks_file_properties[0]), hook_cmp);
++        have_property_area = access("/dev/__properties__", F_OK) == 0;
+         sorted = 1;
+     }
+ 
+@@ -3566,6 +3711,8 @@ static void* __hybris_get_hooked_symbol(const char *sym, const char *requester)
+     // The o linker is loaded when sdk_version >= 27 and exists.
+     if (!found && sdk_version < 27)
+         found = bsearch(&key, hooks_properties, HOOKS_SIZE(hooks_properties), sizeof(hooks_properties[0]), hook_cmp);
++    if (!found && sdk_version >= 27 && !have_property_area)
++        found = bsearch(&key, hooks_file_properties, HOOKS_SIZE(hooks_file_properties), sizeof(hooks_file_properties[0]), hook_cmp);
+ 
+     if (!found)
+         found = bsearch(&key, hooks_common, HOOKS_SIZE(hooks_common), sizeof(hooks_common[0]), hook_cmp);

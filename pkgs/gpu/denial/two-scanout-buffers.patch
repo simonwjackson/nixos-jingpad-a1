@@ -1,0 +1,98 @@
+Subject: [PATCH] kms: take a pool of two when the display's memory has no room
+ for three
+
+Some display controllers take buffers from a small region of their own. The
+JingPad A1's has 64 MiB: room for five full-screen buffers. A pool has
+three, and a topology transaction (the return from another VT, a forced
+reconfiguration) allocates the new pool beside the old one, so it needs six
+and fails. After a VT switch the session never came back: it kept the old
+pool, waited 250 ms and tried again, for ever.
+
+Accept two buffers when the third fails with ENOMEM. The next transaction
+then finds two old buffers and takes three again.
+---
+ compositor/kms/src/kms_state.rs               | 35 ++++++++++++++++---
+ .../flutter_runtime/output_pipeline.rs        |  2 +-
+ 2 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/compositor/kms/src/kms_state.rs b/compositor/kms/src/kms_state.rs
+index e2ea4c4..aa38b32 100644
+--- a/compositor/kms/src/kms_state.rs
++++ b/compositor/kms/src/kms_state.rs
+@@ -111,6 +111,8 @@ const SCANOUT_BYTES_PER_PIXEL: u64 = 4;
+ const MAX_SCANOUT_DIMENSION: u32 = 16_384;
+ const MAX_SCANOUT_POOL_BYTES: u64 = 1024 * 1024 * 1024;
+ const MAX_SCANOUT_BUFFERS: usize = 49;
++/// One buffer on the screen and one to draw into.
++pub const MIN_SCANOUT_BUFFERS: usize = 2;
+ /// Scanout, a commit in KMS, a frame awaiting its GPU work, and the frame
+ /// Flutter renders: an output that renders ahead needs a fourth buffer, or
+ /// the frame it starts early leaves no free buffer for the next tick.
+@@ -2152,6 +2154,15 @@ fn compatible_modifiers(
+     modifiers
+ }
+ 
++/// Whether a scanout allocation failed for want of memory. Some displays take
++/// buffers from a small region of their own: a new pool must fit beside the
++/// one on the screen.
++fn out_of_memory(error: &(dyn Error + 'static)) -> bool {
++    error
++        .downcast_ref::<std::io::Error>()
++        .is_some_and(|error| error.raw_os_error() == Some(libc::ENOMEM))
++}
++
+ fn allocate_scanout_pool(
+     allocator: &mut ScanoutAllocator,
+     size: PixelSize,
+@@ -2177,8 +2188,24 @@ fn allocate_scanout_pool(
+         let mut buffers = Vec::with_capacity(length);
+         let mut bytes = 0u64;
+         for _ in 0..length {
+-            let buffer =
+-                allocator.allocate(size, format.code, modifiers, scene_target, scene_code)?;
++            let buffer = match allocator.allocate(
++                size,
++                format.code,
++                modifiers,
++                scene_target,
++                scene_code,
++            ) {
++                Ok(buffer) => buffer,
++                Err(error) if buffers.len() >= MIN_SCANOUT_BUFFERS && out_of_memory(&*error) => {
++                    warn!(
++                        buffers = buffers.len(),
++                        wanted = length,
++                        "the display's memory has no room for the whole output pool; frames will overlap less"
++                    );
++                    break;
++                }
++                Err(error) => return Err(error),
++            };
+             {
+                 bytes = bytes
+                     .checked_add(buffer.allocation_bytes()?)
+@@ -2222,9 +2249,9 @@ fn allocate_scanout_pool(
+ }
+ 
+ fn validate_scanout_pool_allocation(size: PixelSize, length: usize) -> Result<(), Box<dyn Error>> {
+-    if !(2..=MAX_SCANOUT_BUFFERS).contains(&length) {
++    if !(MIN_SCANOUT_BUFFERS..=MAX_SCANOUT_BUFFERS).contains(&length) {
+         return Err(format!(
+-            "scanout pool length {length} is outside the supported 2..={MAX_SCANOUT_BUFFERS} range"
++            "scanout pool length {length} is outside the supported {MIN_SCANOUT_BUFFERS}..={MAX_SCANOUT_BUFFERS} range"
+         )
+         .into());
+     }
+diff --git a/compositor/src/bin/deniald/flutter_runtime/output_pipeline.rs b/compositor/src/bin/deniald/flutter_runtime/output_pipeline.rs
+index b79a8ec..cc4421d 100644
+--- a/compositor/src/bin/deniald/flutter_runtime/output_pipeline.rs
++++ b/compositor/src/bin/deniald/flutter_runtime/output_pipeline.rs
+@@ -158,7 +158,7 @@ impl OutputBufferBroker {
+                 || descriptor.size.width == 0
+                 || descriptor.size.height == 0
+                 || descriptor.initial_scanout >= descriptor.framebuffers.len()
+-                || descriptor.framebuffers.len() < 3
++                || descriptor.framebuffers.len() < crate::kms_state::MIN_SCANOUT_BUFFERS
+                 || descriptor
+                     .framebuffers
+                     .iter()

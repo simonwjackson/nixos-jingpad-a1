@@ -2,6 +2,11 @@
 # compositor draw with the tablet's PowerVR GPU and show the result on its
 # display controller.
 { pkgs }:
-{
-  gbm-dumb = pkgs.callPackage ./gbm-dumb { };
+let
+  inherit (pkgs) callPackage;
+in
+rec {
+  gbm-dumb = callPackage ./gbm-dumb { };
+  android-headers = callPackage ./libhybris/android-headers.nix { };
+  libhybris = callPackage ./libhybris { inherit android-headers; };
 }

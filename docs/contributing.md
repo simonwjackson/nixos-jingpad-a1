@@ -48,6 +48,7 @@ nix fmt
 | `gpu-trial` | the trial of Denial gives the screen back, whatever goes wrong | KVM, the same |
 | `gpu-vendor-egl`, `gpu-run` | the EGL layer and the program's environment. In `checks.aarch64-linux` | an aarch64 builder |
 | `finished-images` | the finished boot images against the rules of the bootloader | a kernel |
+| `kernel-variants` | the kernels `audio`, `ports` and `sleep`, with their modules | three kernels |
 | `kernel-needs` | the kernel has what the firewall of the example asks for | a kernel |
 | `virtual-tablet` | see below | a kernel |
 

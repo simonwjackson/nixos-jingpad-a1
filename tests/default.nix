@@ -214,6 +214,12 @@ in
           check ${systems.example.config.system.build.jingpad-a1.bootImage} recovery
           check ${systems.optionsOther.config.system.build.jingpad-a1.bootImage} boot
         '';
+    # Each variant with the module that belongs to it.
+    kernel-variants = pkgs.linkFarmFromDrvs "check-kernel-variants" [
+      (parts.mainline { variant = "audio"; }).modules.jingpad-audio
+      (parts.mainline { variant = "ports"; }).kernel
+      (parts.mainline { variant = "sleep"; }).modules.jingpad-wcn-sleep
+    ];
     kernel-needs = import ./kernel-needs.nix {
       inherit pkgs;
       system = systems.example.config;

@@ -264,7 +264,7 @@ def look_at_nixos(m, first):
     # What jingpad-wireless needs before it can look at the chip.
     m.ssh("iw reg set US; sleep 2; iw reg get | grep '^country US:'")
     # The firewall is there, and userdata cannot be mounted beside the root.
-    m.ssh("nft list ruleset | grep -c nixos-fw")
+    m.ssh("iptables -S nixos-fw | grep -c usb0")
     m.ssh("! mount -t f2fs /dev/disk/by-partlabel/userdata /mnt")
     m.ssh("! dd if=/dev/zero of=/dev/disk/by-partlabel/prodnv bs=4096 count=1 conv=fsync")
     m.ssh("nix-store --verify --check-contents 2>&1 | tail -n 2; nix-store -q --references /run/current-system > /dev/null")

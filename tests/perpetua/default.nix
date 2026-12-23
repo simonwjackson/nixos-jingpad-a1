@@ -1,6 +1,11 @@
 # Checks of the linux-perpetua kernel that need no tablet (../../docs/perpetua.md).
-# `pkgs` is an x86_64-linux package set, `kernel` the one of ../../pkgs/kernel/perpetua.
-{ pkgs, kernel }:
+# `pkgs` is an x86_64-linux package set, `kernel` the one of ../../pkgs/kernel/perpetua,
+# and `proven` the one of ../../pkgs/kernel.
+{
+  pkgs,
+  kernel,
+  proven,
+}:
 let
   inherit (pkgs) lib;
   tree = "${kernel}/dtbs/${kernel.dtb}";
@@ -40,8 +45,10 @@ in
   vm = check "vm" [ qemu ] ''
     bash tests/vm/check.sh ${kernel}/Image ${tree} ${ramdisk} "$PWD/runs" | tee $out
   '';
-}
-// {
-  # For work by hand: tests/perpetua/vm/start.sh.
-  inherit qemu ramdisk;
+
+  # The same start with both kernels: the same writes to the hardware.
+  registers = check "registers" [ qemu ] ''
+    bash tests/vm/registers.sh ${proven}/Image ${proven}/dtbs/${proven.dtb} \
+      ${kernel}/Image ${tree} ${ramdisk} "$PWD/runs" | tee $out
+  '';
 }

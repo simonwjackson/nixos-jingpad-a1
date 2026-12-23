@@ -214,5 +214,13 @@ in
         ;
       inherit (systems) example;
     };
-  };
+  }
+  # linux-perpetua (../docs/perpetua.md).
+  // lib.mapAttrs' (name: lib.nameValuePair "perpetua-${name}") (
+    import ./perpetua {
+      inherit pkgs;
+      inherit (parts.perpetua) kernel;
+      proven = mainline.kernel;
+    }
+  );
 }

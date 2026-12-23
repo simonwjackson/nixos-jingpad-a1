@@ -9,18 +9,22 @@ mount -t devtmpfs dev /dev
 mount -t debugfs debug /sys/kernel/debug
 mkdir -p /run
 say() { echo "VM: $*" > /dev/kmsg; }
+bound=
 sleep 3 # deferred probes and what runs in the background
 say "init on $(uname -r), model $(tr -d '\0' < /proc/device-tree/model)"
 say "handoff $([ -e /proc/device-tree/chosen/linux,fdt-handoff ] && echo yes || echo no)"
 say "cmdline $(cat /proc/cmdline)"
 say "cpus $(cat /sys/devices/system/cpu/online)"
 grep -iE 'system ram|kernel|reserved' /proc/iomem | while read -r l; do say "iomem $l"; done
-for d in /sys/bus/platform/drivers/*/*; do
-  [ -L "$d" ] && [ -e "$d/uevent" ] && say "bound $(basename "$(dirname "$d")") ${d##*/}"
+for d in /sys/bus/platform/drivers/*/* /sys/bus/i2c/drivers/*/* /sys/bus/spi/drivers/*/* \
+  /sys/bus/mipi-dsi/drivers/*/*; do
+  # A device is a link too, but so is "module".
+  if [ -e "$d/uevent" ] && [ "${d##*/}" != module ]; then
+    driver=${d%/*}
+    bound="$bound ${driver##*/}:${d##*/}"
+  fi
 done
-for d in /sys/bus/i2c/drivers/*/* /sys/bus/spi/drivers/*/* /sys/bus/mipi-dsi/drivers/*/*; do
-  [ -L "$d" ] && [ -e "$d/uevent" ] && say "bound $(basename "$(dirname "$d")") ${d##*/}"
-done
+for d in $bound; do say "bound $d"; done
 say "deferred $(cut -f1 /sys/kernel/debug/devices_deferred | tr '\n' ' ')"
 for r in /sys/class/regulator/*; do
   say "regulator $(cat "$r/name") $(cat "$r/state" 2>/dev/null) $(cat "$r/microvolts" 2>/dev/null)"

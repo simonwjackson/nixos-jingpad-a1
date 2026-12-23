@@ -16,7 +16,10 @@ mmio 32070380 1008
 mmio 32070388 8
 # The touch controller's interrupt (line 144) is enabled and pending.
 mmio 32070498 1
-mmio 324a0000 0
+
+# UFS: a controller with 32 slots that never becomes ready, because there is no disk.
+mmio 71900000 1587031f
+mmio 71900008 210
 
 # PMIC. Efuse: ready, and the data is there.
 pmic 314 14

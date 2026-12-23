@@ -107,6 +107,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(JingpadState, JINGPAD_MACHINE)
 #define HWI2C_RD_DATA   (HWI2C + 0x140)
 #define SC2703_DISPLAY  0x4b
 
+#define GPIO_BANK3      0x32070180 /* lines 48 to 63 */
+#define PANEL_RESET_N   BIT(2)     /* line 50 */
+
 #define DPU             0x20300000
 #define DPU_CTRL        (DPU + 0x04)
 #define DPU_INT_EN      (DPU + 0x1e0)
@@ -324,18 +327,29 @@ static void dpu_update(JingpadState *s)
                  (s->dpu_raw & peek(s, DPU_INT_EN)) != 0);
 }
 
+/*
+ * The display controller makes VSYNC. TE comes from the panel, which goes on
+ * after the controller has stopped, for as long as it is out of reset.
+ */
 static void dpu_frame(void *opaque)
 {
     JingpadState *s = opaque;
 
     if (s->scanning) {
-        s->dpu_raw |= DPU_INT_VSYNC | DPU_INT_TE;
-        dpu_update(s);
-        timer_mod(s->dpu_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  DPU_FRAME_NS);
+        s->dpu_raw |= DPU_INT_VSYNC;
     }
+    if (peek(s, GPIO_BANK3) & PANEL_RESET_N) {
+        s->dpu_raw |= DPU_INT_TE;
+    }
+    dpu_update(s);
+    timer_mod(s->dpu_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              DPU_FRAME_NS);
 }
 
+/*
+ * The driver sets one bit and writes back the others that it read. STOP and
+ * UPDATE are orders and read as 0. RUN stays, and STOP is the stronger one.
+ */
 static void dpu_control(JingpadState *s, uint32_t value)
 {
     if (value & DPU_STOP) {
@@ -345,10 +359,10 @@ static void dpu_control(JingpadState *s, uint32_t value)
     if (value & DPU_UPDATE) {
         s->dpu_raw |= DPU_INT_UPDATED;
     }
-    if (value & DPU_RUN) {
+    if ((value & (DPU_RUN | DPU_STOP)) == DPU_RUN) {
         s->scanning = true;
-        dpu_frame(s);
     }
+    poke(s, DPU_CTRL, s->scanning ? DPU_RUN : 0);
     dpu_update(s);
 }
 

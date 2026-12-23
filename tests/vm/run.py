@@ -232,10 +232,16 @@ def first_start(a, disk, untouched):
         for name in untouched:
             assert hashlib.sha256(Path(f"backup/{name}.img").read_bytes()).hexdigest() == disk.digest(name), name
         # Android must keep some space, and the reason must reach the person.
+        # And until then not one byte of its filesystem changes.
+        before = m.jingpad("info")
+        assert "root none" in before
         assert "and 4 GiB more" in m.jingpad("install", a.root, "--gib", 10, "--yes", check=False)
-        assert "root none" in m.jingpad("info")
+        m.jingpad("remove")
+        assert m.jingpad("info") == before
         m.jingpad("install", a.root, "--gib", 6, "--yes")
+        before = m.jingpad("info")
         assert "there is a root file already" in m.jingpad("install", a.root, "--gib", 6, "--yes", check=False)
+        assert m.jingpad("info") == before
         m.jingpad("logs", "logs")
         m.jingpad("start")
         look_at_nixos(m, first=True)

@@ -69,16 +69,18 @@ check_userdata() {
 # The only time that Linux writes Android's filesystem itself: one file, in full, pinned,
 # so that no later cleaning moves it. Then the filesystem is closed for good.
 make_file() {
+  # Read-only, because already a mount for writing changes the filesystem.
+  open_userdata || stop "cannot read userdata"
+  exists=no
+  [ ! -e $IMAGE ] || exists=yes
+  free=$(df -m /data | awk 'END { print $4 }')
+  close_userdata
+  [ $exists = no ] || stop "there is a root file already. Remove it first: jingpad remove"
+  [ "$free" -ge $(($1 + 4096)) ] || stop "userdata has $free MiB free, and this needs $1 MiB and 4 GiB more"
   blockdev --setrw "$userdata"
   mount -t f2fs "$userdata" /data || stop "cannot write userdata"
   mkdir -p "${IMAGE%/*}"
-  [ ! -e $IMAGE ] || { umount /data; stop "there is a root file already. Remove it first: jingpad remove"; }
   rm -f $IMAGE.new $MANIFEST
-  free=$(df -m /data | awk 'END { print $4 }')
-  if [ "$free" -lt $(($1 + 4096)) ]; then
-    umount /data
-    stop "userdata has $free MiB free, and this needs $1 MiB and 4 GiB more"
-  fi
   echo "making a file of $1 MiB. It is written in full, which takes some minutes"
   if touch $IMAGE.new && jingpad-extents pin $IMAGE.new && fallocate -l "$1M" $IMAGE.new &&
     dd if=/dev/zero of=$IMAGE.new bs=4M count=$(($1 / 4)) conv=notrunc,fsync 2> /dev/null &&
@@ -122,6 +124,11 @@ install() {
 remove() {
   userdata=$(partition userdata) || stop "there is no partition userdata"
   check_userdata
+  open_userdata || stop "cannot read userdata"
+  exists=no
+  [ ! -e "${IMAGE%/*}" ] || exists=yes
+  close_userdata
+  [ $exists = yes ] || { echo "REMOVED: there was nothing"; return; }
   blockdev --setrw "$userdata"
   mount -t f2fs "$userdata" /data || stop "cannot write userdata"
   rm -f $IMAGE $IMAGE.new $MANIFEST

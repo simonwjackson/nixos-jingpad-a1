@@ -100,7 +100,7 @@ and compares every value that they write to a register.
 | `perpetua-device` | Passes, with 191 accepted findings (below) |
 | `perpetua-images` | The rescue and the system fit the bootloader's rules |
 | `perpetua-kernel-needs` | The firewall and the modules that NixOS loads are there |
-| `perpetua-virtual-tablet` | Not finished yet |
+| `perpetua-virtual-tablet` | Passes on QEMU's own machine: the rescue, a backup, the installation, NixOS with SSH over the USB network, a restart, a start that fails, and the removal |
 
 By hand, with files of the tablet that cannot be here: the handoff with the tree of the
 stock `recovery` after the real overlay, and with the tree of the running vendor system.
@@ -135,7 +135,7 @@ that they start and give up in the same way.
 
 | Risk | Why |
 | --- | --- |
-| USB as a device | It is the way in, and `drivers/usb/dwc3/gadget.c` differs in about 190 lines: it starts endpoints in another way and has a new recovery from errors. It also prints a few lines with "lavender-trace", which a test of another tablet left in Perpetua. Without USB a test still leaves its log in the memory that survives a reset |
+| USB as a device | It is the way in. The network over USB works in QEMU, but with another controller. On the tablet `drivers/usb/dwc3/gadget.c` differs in about 190 lines: it starts endpoints in another way and has a new recovery from errors. It also prints a few lines with "lavender-trace", which a test of another tablet left in Perpetua. Without USB a test still leaves its log in the memory that survives a reset |
 | Bluetooth | 16 files of the core differ |
 | The panel | `drm_panel.c` differs in about 160 lines. The order of the calls and every register write is the same in the virtual tablet. A real picture has nobody seen with either kernel |
 | Timing | 1000 timer ticks per second, not 250 |

@@ -140,7 +140,8 @@ class Machine:
             "-kernel", self.parts / "kernel", "-initrd", self.parts / "initrd", "-append", self.words,
             "-serial", f"file:{self.log}",
             "-device", "megasas,id=ufs", "-drive", "file=disk.raw,if=none,id=disk,format=raw,cache=unsafe",
-            "-device", "scsi-hd,bus=ufs.0,drive=disk,logical_block_size=4096,physical_block_size=4096",
+            # QEMU's controller fails a forced write (FUA) that Linux sends when the disk has it.
+            "-device", "scsi-hd,bus=ufs.0,drive=disk,logical_block_size=4096,physical_block_size=4096,dpofua=off",
             "-netdev", "user,id=net,net=172.16.42.0/24,host=172.16.42.2,restrict=on,"
             "hostfwd=tcp:127.0.0.1:23231-172.16.42.1:2323,hostfwd=tcp:127.0.0.1:23222-172.16.42.1:22",
             "-device", "virtio-net-pci,netdev=net,mac=52:54:00:a1:00:01",

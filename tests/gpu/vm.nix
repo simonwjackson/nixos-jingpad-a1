@@ -23,12 +23,12 @@ let
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Denial
     export DENIAL_SHELL_PROFILE=mobile DENIAL_NO_VULKAN=1 DENIAL_PLANES=off
     export DENIAL_RENDER_AUDIT=1 GBM_DUMB_LOG=1
-    export DENIAL_DRM_DEVICE=/dev/dri/card0
+    export DENIAL_DRM_DEVICE=/dev/dri/display
     exec > /tmp/denial-session.log 2>&1 # deniald itself logs to the journal
     case $(cat /run/denial-mode) in
       split)
         export GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm:/run/opengl-driver/lib/gbm
-        export DENIAL_RENDER_DEVICE=/dev/dri/renderD128 GBM_ALWAYS_SOFTWARE=1
+        export DENIAL_RENDER_DEVICE=/dev/dri/renderer GBM_ALWAYS_SOFTWARE=1
         exec ${denial}/bin/denial-session --no-xwayland
         ;;
       software) # one device, Mesa's own GBM on it
@@ -51,6 +51,11 @@ pkgs.testers.runNixOSTest {
       memorySize = 3072;
       qemu.options = [ "-vga none" ];
     };
+    # Either card can be the first one.
+    services.udev.extraRules = ''
+      SUBSYSTEM=="drm", KERNEL=="card*", DEVPATH=="*/vkms/drm/*", SYMLINK+="dri/display"
+      SUBSYSTEM=="drm", KERNEL=="renderD*", DEVPATH=="*/vgem/drm/*", SYMLINK+="dri/renderer"
+    '';
     hardware.graphics.enable = true;
     users.users.tablet = {
       isNormalUser = true;
@@ -67,6 +72,7 @@ pkgs.testers.runNixOSTest {
     '';
     environment.etc."denial/outputs.conf".text = ''
       Virtual-1=0,0
+      mode=Virtual-1,1512,2072,50000
       scale=Virtual-1,2
       system_bar=hidden
       maximize_padding=0
@@ -83,31 +89,37 @@ pkgs.testers.runNixOSTest {
     fonts.packages = [ pkgs.dejavu_fonts ];
   };
   testScript = ''
-    def deniald_log():
-        return machine.execute("cat /tmp/denial-session.log; journalctl -b --no-pager -o short-monotonic -t deniald -t denial-session")[1]
+    import re
 
-    def start(mode):
+    def keep(name, command):
+        machine.succeed(f"{command} > /tmp/{name} 2>&1")
+        machine.copy_from_machine(f"/tmp/{name}")
+
+    def denial(mode):
+        """Start Denial, wait for its home screen, keep the evidence."""
         machine.succeed(f"echo {mode} > /run/denial-mode; systemctl restart getty@tty1")
-
-    def shoot(name):
-        machine.succeed(f"kms-shot /dev/dri/card0 /tmp/{name}.ppm >&2; pnmtopng /tmp/{name}.ppm > /tmp/{name}.png")
-        machine.copy_from_machine(f"/tmp/{name}.png")
+        try:
+            machine.wait_until_succeeds("grep -q 'allocated by = deniald' /sys/kernel/debug/dri/vkms/framebuffer", timeout=120)
+            # The shell fades in. After 30 s without input it locks the screen.
+            machine.sleep(15)
+            keep(f"{mode}-kms-state.txt", "cat /sys/kernel/debug/dri/vkms/state /sys/kernel/debug/dri/vkms/framebuffer")
+            keep(f"{mode}-maps.txt", "grep -h -e gbm -e gallium -e EGL /proc/$(pgrep -x deniald)/maps | awk '{print $6}' | sort -u")
+            print(machine.succeed(f"cat /tmp/{mode}-maps.txt; kms-shot /dev/dri/display /tmp/{mode}.ppm; pnmtopng /tmp/{mode}.ppm > /tmp/{mode}.png"))
+            machine.copy_from_machine(f"/tmp/{mode}.png")
+        finally:
+            keep(f"{mode}-deniald.log", "journalctl -b --no-pager -o cat -t deniald --since \"$(systemctl show -P ActiveEnterTimestamp getty@tty1 | cut -d' ' -f2,3)\"")
+            print(machine.execute(f"cat /tmp/denial-session.log; grep -v -e audit -e IMPORTANT /tmp/{mode}-deniald.log")[1])
+        return machine.succeed(f"cat /tmp/{mode}-deniald.log")
 
     machine.wait_for_unit("multi-user.target")
-    print(machine.succeed("ls -l /dev/dri /dev/udmabuf; head /sys/kernel/debug/dri/*/name; cat /sys/class/drm/*/modes | head -3"))
+    print(machine.succeed("ls -l /dev/dri /dev/udmabuf"))
 
     with subtest("the GBM backend"):
-        print(machine.succeed("GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm gbm-contract /dev/dri/card0 2>&1"))
+        print(machine.succeed("GBM_BACKENDS_PATH=${gbm-dumb}/lib/gbm gbm-contract /dev/dri/display 2>&1"))
 
     with subtest("Denial through the GBM backend"):
-        start("split")
-        try:
-            machine.wait_until_succeeds("grep -q 'allocated by = deniald' /sys/kernel/debug/dri/0/framebuffer", timeout=120)
-            machine.sleep(45)
-            print(machine.succeed("cat /sys/kernel/debug/dri/0/state /sys/kernel/debug/dri/0/framebuffer"))
-            print(machine.succeed("grep -h gbm /proc/$(pgrep -x deniald)/maps | awk '{print $6}' | sort -u"))
-            shoot("home-split")
-        finally:
-            print(deniald_log())
+        log = denial("split")
+        assert len(re.findall("gbm-dumb: 1512x2072 XR24", log)) == 3, "three scanout buffers from gbm-dumb"
+        assert "scene imported output-local scanout directly" in log
   '';
 }

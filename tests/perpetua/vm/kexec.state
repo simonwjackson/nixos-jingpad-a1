@@ -6,7 +6,8 @@ mmio 32070188 1004
 mmio 32070208 300
 mmio 32070408 a00
 pmic 1a00 1
-# It also turns the flash supply off on its way out.
+# It also turns VDDEMMCCORE, the supply of the flash, off on its way out: the first
+# kexec tests found the flash in its boot ROM until the new kernel turned it on.
 pmic 19a0 1
 # The I2C controller as the vendor's driver sets it up.
 mmio 32370000 107

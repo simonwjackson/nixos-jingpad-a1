@@ -130,8 +130,11 @@ bomb 240
 log "inherited panel state: off"
 log "controller: vendor configuration"
 not "ROC1 lit"
-# The flash supply, which the vendor's kernel turned off, came on for the disk. It ends
-# off here because this tablet has no disk. 7.3.6 does the same.
+# VDDEMMCCORE, the 3.0 V of the flash. Bit 0 of 19a0 is its power-down. The vendor's kernel
+# sets it before kexec, and the flash then answers from its boot ROM only, so this kernel
+# has to clear it. It ends set here because the virtual tablet has no disk: the driver
+# gives up and turns the supply off again, as 7.3.6 does. That it stays on with a disk
+# is not tested here.
 reg "pmic 19a0 = 0000"
 last 'pmic 19a0' 1
 reset_normal

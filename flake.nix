@@ -56,6 +56,8 @@
         inherit (mainline) kernel initramfs;
         inherit (mainline.modules) pvrsrvkm jingpad-wcn;
         kernel-perpetua = parts.perpetua.kernel;
+        pvrsrvkm-perpetua = parts.perpetua.modules.pvrsrvkm;
+        jingpad-wcn-perpetua = parts.perpetua.modules.jingpad-wcn;
         # The first image on a tablet, for the partition recovery.
         rescue-image = mainline.rescue;
         rescue-image-perpetua = parts.perpetua.rescue;

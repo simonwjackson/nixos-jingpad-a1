@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import select
 import shlex
 import socket
 import time
@@ -11,6 +12,8 @@ from . import Stop
 ADDRESS = "172.16.42.1"
 PORT = 2323
 PIECE = 1 << 20
+# The last line of each answer (device/serve).
+END = re.compile(rb"\nexit (\d+)\n\Z")
 
 
 class Rescue:
@@ -43,16 +46,25 @@ class Rescue:
         with connection:
             connection.settimeout(limit)
             connection.sendall(command.encode() + b"\n")
+            held = b""
             for piece in data or ():
+                # A command can stop before it has read everything, and then says why.
+                while not END.search(held) and select.select([connection], [], [], 0)[0]:
+                    answer = connection.recv(PIECE)
+                    if not answer:
+                        raise Stop(f"the connection broke during: {command}")
+                    held += answer
+                if END.search(held):
+                    break
                 connection.sendall(piece)
             connection.shutdown(socket.SHUT_WR)
-            held = b""
+            # To the end of the connection: a partition can hold bytes that look like an exit.
             while piece := connection.recv(PIECE):
                 held += piece
                 # The last 32 bytes can be the exit code.
                 yield held[:-32]
                 held = held[-32:]
-        end = re.search(rb"\nexit (\d+)\n\Z", held)
+        end = END.search(held)
         if end is None:
             raise Stop(f"the connection broke during: {command}")
         yield held[: end.start()]

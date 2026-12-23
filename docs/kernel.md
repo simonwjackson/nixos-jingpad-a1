@@ -23,11 +23,12 @@ work on them happened somewhere else, so three checks compare the result:
 | Device tree of the system | every property | the same, except the points in `tests/kernel/daily-differences.txt`. Each has its reason |
 | Device tree of the rescue | the tree of the one start from U-Boot | the same, with `tests/kernel/cold-differences.txt` |
 | Code of the drivers | read, without comments | the same. Parts that were only for debugging are gone |
+| Names in the finished kernel (`System.map`) | the list of the kernel that ran | every new name belongs to an option in `config/nixos.config`. Of the drivers for the tablet two are gone, both for tests |
 
 **Three things have never run on the tablet:**
 
 - `config/nixos.config`. It adds what NixOS asks for: the firewall, quota and encryption
-  for Android's f2fs, FUSE, exFAT, uinput and Bluetooth input devices. It also takes the
+  for Android's f2fs, FUSE, exFAT, uinput, Bluetooth input devices, and routing for a VPN. It also takes the
   other 55 chip families out, because the kernel must fit into `recovery`.
 - Patch 0023. It makes the PCIe driver wait for a shared power domain, which can sleep
   after a start from U-Boot.

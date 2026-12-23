@@ -6,3 +6,6 @@ export PATH=/bin
 IFS= read -r line
 sh -c "$line" 2>&1
 printf '\nexit %s\n' $?
+# When the command stopped early, the computer still sends. A connection that closes now
+# would take the answer with it.
+timeout 10 cat > /dev/null

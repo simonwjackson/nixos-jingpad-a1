@@ -30,7 +30,7 @@ PARTITIONS = {
     23: ("persist", 2 * MIB),
     38: ("boot", 35 * MIB),
     40: ("super", 16 * MIB),
-    50: ("userdata", 9 << 30),
+    50: ("userdata", 12 << 30),
 }
 MONITOR = "console=ttyAMA0"
 
@@ -231,6 +231,9 @@ def first_start(a, disk, untouched):
         m.jingpad("backup", "backup")
         for name in untouched:
             assert hashlib.sha256(Path(f"backup/{name}.img").read_bytes()).hexdigest() == disk.digest(name), name
+        # Android must keep some space, and the reason must reach the person.
+        assert "and 4 GiB more" in m.jingpad("install", a.root, "--gib", 10, "--yes", check=False)
+        assert "root none" in m.jingpad("info")
         m.jingpad("install", a.root, "--gib", 6, "--yes")
         assert "there is a root file already" in m.jingpad("install", a.root, "--gib", 6, "--yes", check=False)
         m.jingpad("logs", "logs")

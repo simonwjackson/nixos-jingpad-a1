@@ -50,6 +50,7 @@ nix fmt
 | `perpetua-device` | Perpetua's own rules for a device | that kernel |
 | `perpetua-vm` | whole starts with a model of the PMIC, the panel and the amplifiers | that kernel |
 | `perpetua-registers` | that both kernels write the same values to the hardware | both kernels |
+| `perpetua-images`, `perpetua-kernel-needs`, `perpetua-virtual-tablet` | the last three checks of the other kernel, with this one | that kernel |
 
 GitHub runs the evaluation and the checks above `usb-gadget`.
 

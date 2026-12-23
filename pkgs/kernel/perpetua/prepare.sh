@@ -21,7 +21,6 @@ sed -i 's/^\(\t*\)ums512-1h10\.dtb.*/\1ud710-jingling-jingpad-a1.dtb \\\n&/' "$d
 grep -q 'ud710-jingling-jingpad-a1\.dtb' "$dts/Makefile"
 install -m 0644 "$here/ud710.config" "$tree/arch/arm64/configs/"
 mkdir -p "$tree/devices/jingpad-a1"
-install -m 0644 "$here/device" "$here/kernel.config" "$tree/devices/jingpad-a1/"
-if [ -e "$here/dt-schema.known" ]; then
-  install -m 0644 "$here/dt-schema.known" "$tree/devices/jingpad-a1/"
-fi
+install -m 0644 "$here/device" "$tree/devices/jingpad-a1/"
+# What NixOS asks for is one list for both kernels.
+cat "$here/kernel.config" "$here/../config/nixos.config" > "$tree/devices/jingpad-a1/kernel.config"

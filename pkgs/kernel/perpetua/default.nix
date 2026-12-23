@@ -21,9 +21,9 @@ let
 
   # Only what goes into the kernel, so another change here does not rebuild it.
   tablet = lib.fileset.toSource {
-    root = ./.;
+    root = ./..;
     fileset = lib.fileset.unions [
-      (lib.fileset.maybeMissing ./dt-schema.known)
+      ../config/nixos.config
       ./prepare.sh
       ./patches
       ./dts
@@ -39,7 +39,7 @@ let
       ''
         cp -r ${src} $out
         chmod -R u+w $out
-        bash ${tablet}/prepare.sh $out
+        bash ${tablet}/perpetua/prepare.sh $out
         patchShebangs $out/scripts $out/devices
       '';
 
@@ -71,7 +71,7 @@ let
   facts = {
     CONFIG_MODULES = "y";
     CONFIG_SECURITY_LANDLOCK = "y";
-    CONFIG_IP_NF_MATCH_RPFILTER = "m";
+    CONFIG_IP_NF_MATCH_RPFILTER = "y";
     CONFIG_LSM = ''"landlock,yama,bpf"'';
     CONFIG_ARCH_MMAP_RND_BITS_MAX = "33";
     CONFIG_ARCH_MMAP_RND_COMPAT_BITS_MAX = "16";

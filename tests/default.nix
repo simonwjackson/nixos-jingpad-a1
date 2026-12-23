@@ -119,7 +119,6 @@ in
           tools.jingpad
           tools.jingpad-firmware
           pkgs.android-tools
-          pkgs.busybox
           pkgs.e2fsprogs
           pkgs.procps
         ]
@@ -143,7 +142,7 @@ in
 
           sed 's|^export PATH=.*||; 1s|.*|#!${pkgs.busybox}/bin/busybox sh|' ${../device/serve} > serve
           chmod +x serve
-          python3 ${./tools/test_rescue.py} "$PWD/serve"
+          PATH=$PATH:${pkgs.busybox}/bin python3 ${./tools/test_rescue.py} "$PWD/serve"
 
           mkdir bin
           install -m755 ${./tools/adb} bin/adb

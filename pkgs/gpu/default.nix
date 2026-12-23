@@ -30,4 +30,5 @@ rec {
       ion-on-dma-heaps
       ;
   };
+  trial = callPackage ./trial { inherit denial path-check run; };
 }

@@ -11,7 +11,7 @@ in
   # A program, for an arm64 machine with the vendor's libraries in a directory.
   vendor-libraries = pkgs.callPackage ./vendor-libraries.nix { inherit gpu; };
 
-  # These need KVM. The last two compile Denial's compositor.
+  # These need KVM. The last three compile Denial's compositor.
   vm = import ./vm.nix { inherit pkgs; };
   vm-small-memory = import ./vm.nix {
     inherit pkgs;
@@ -22,6 +22,10 @@ in
     inherit pkgs;
     displayMiB = 24;
     vendorKernel = true;
+    inherit (gpu) denial;
+  };
+  trial = import ./trial.nix {
+    inherit pkgs;
     inherit (gpu) denial;
   };
 }

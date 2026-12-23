@@ -1,33 +1,21 @@
-/* libion.so for the vendor gralloc on mainline Linux (docs/mainline-gpu.md,
- * stage E). Mainline has no ION (removed in 5.11). gralloc.ud710.so imports
- * exactly ion_open, ion_alloc_fd and ion_close from libion.so; this library
- * gives them on the dma-buf system heap, /dev/dma_heap/system.
+/* libion.so for the vendor's gralloc on mainline Linux.
  *
- * It is loaded by the libhybris (bionic) linker in place of Android's
- * libion.so, so it has no DT_NEEDED and no libc: raw aarch64 system calls
- * only. That makes the same ELF loadable by the bionic and the glibc linker.
- * Return values follow the Android 10 libion contract: a negative errno on
- * failure. errno itself is not set (there is no libc here).
+ * gralloc.ud710.so takes its memory from ION, which mainline Linux dropped in
+ * 5.11. It uses three functions of Android's libion: ion_open, ion_alloc_fd
+ * and ion_close. This library gives them on the dma-buf heaps.
  *
- * Heap choice. The vendor gralloc asks for these ION heap masks
- * (disassembly of gralloc.ud710.so; Unisoc heap IDs from the UBports
- * kernel's include/uapi/linux/sprd_ion.h): 0x1 SYSTEM, 0x2 MM, 0x4 OVERLAY,
- * 0x8 FB, 0x10 CAM; flags 0 (no CPU usage) or 3 (ION_FLAG_CACHED |
- * ION_FLAG_CACHED_NEEDS_SYNC, any SW read or write usage). Mainline 7.3.6
- * has no uncached heap and no Unisoc carveout, so the system heap serves
- * every mask: cached, physically non-contiguous pages. The GPU does not
- * need contiguous memory (pvrsrvkm imports a dma-buf page by page through
- * its sg table).
+ * Android's (bionic) linker loads it inside a glibc process, so it has no
+ * libc at all: raw arm64 system calls. A failure is a negative errno, as in
+ * Android 10's libion; errno itself is not set.
  *
- * One exception, for scanout: mask 0x8 is the vendor "carveout_fb" heap,
- * the framebuffer-mem reservation that the vendor display scans out from
- * (vendor live DT; gralloc asks for it for GRALLOC_USAGE_HW_FB). The
- * mainline display takes only physically contiguous buffers in its window
- * (drm_gem_dma_prime_import_sg_table, sprd_plane_atomic_check). When the
- * kernel has the CMA heap of the GPU plus display board's scanout region
- * (mainline/dts/jingpad-scanout-cma.dtsi), mask 0x8 allocates there. On
- * a kernel without it (the stage E GPU kernel) mask 0x8 stays on the
- * system heap, as before. gralloc itself retries with 0x1 when 0x8 fails.
+ * Heaps. gralloc asks for these ION heaps: 0x1 SYSTEM, 0x2 MM, 0x4 OVERLAY,
+ * 0x8 FB, 0x10 CAM; with flags 0, or 3 (cached, the caller keeps the caches
+ * right) when the CPU reads or writes the buffer. The system heap serves
+ * all of them: the GPU maps a buffer page by page and does not need one
+ * piece. FB is the exception: the display does need one piece, in its own
+ * memory. When the kernel has that memory as a heap, FB comes from there.
+ * Denial does not need that path; its scanout buffers are dumb buffers
+ * (../gbm-dumb).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -47,10 +35,10 @@ enum {
 #define ENODEV 19
 #define EINVAL 22
 
-/* ION masks and flags the vendor gralloc uses (see above). */
+/* The masks and flags that the vendor's gralloc uses (see above). */
 #define ION_HEAP_MASKS_KNOWN 0x1fu          /* SYSTEM MM OVERLAY FB CAM */
 #define ION_HEAP_MASK_FB 0x8u
-/* The CMA heap name is the reserved-memory node name (cma_get_name()). */
+/* The heap has the name of the device tree's reserved-memory node. */
 #define SCANOUT_HEAP "/dev/dma_heap/scanout@fb200000"
 #define ION_FLAG_CACHED 1u
 #define ION_FLAG_CACHED_NEEDS_SYNC 2u

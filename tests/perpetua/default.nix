@@ -48,7 +48,9 @@ in
 
   # The same start with both kernels: the same writes to the hardware.
   registers = check "registers" [ qemu ] ''
-    bash tests/vm/registers.sh ${proven}/Image ${proven}/dtbs/${proven.dtb} \
-      ${kernel}/Image ${tree} ${ramdisk} "$PWD/runs" | tee $out
+    for how in kexec uboot; do
+      bash tests/vm/registers.sh ${proven}/Image ${proven}/dtbs/${proven.dtb} \
+        ${kernel}/Image ${tree} ${ramdisk} "$PWD/runs-$how" $how | tee -a $out
+    done
   '';
 }

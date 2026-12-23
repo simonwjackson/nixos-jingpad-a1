@@ -130,8 +130,10 @@ bomb 240
 log "inherited panel state: off"
 log "controller: vendor configuration"
 not "ROC1 lit"
-# The flash supply, which the vendor's kernel turned off, is on again at 3.0 V.
-last 'pmic 19a0' 0
+# The flash supply, which the vendor's kernel turned off, came on for the disk. It ends
+# off here because this tablet has no disk. 7.3.6 does the same.
+reg "pmic 19a0 = 0000"
+last 'pmic 19a0' 1
 reset_normal
 
 # 6. kexec with the vendor's tree: the handoff without U-Boot.
@@ -149,4 +151,17 @@ log "jingpad-bomb: PMIC watchdog resets the tablet in 120 s (ctrl 0xe)"
 log "Kernel panic - not syncing"
 reset_normal
 between "$(at 'pmic watchdog reset')" 4 124 "the end of a start without a tree"
+
+# 8. The vendor's tree with a panel that this tree is not for. The kernel keeps the
+# vendor's tree, touches nothing that can harm, and the time bomb ends it.
+dtc -q -I dtb -O dtb -o "$out/panel.dtb" "$uboot"
+fdtput -t s "$out/panel.dtb" /chosen bootargs \
+  "$(fdtget -t s "$uboot" /chosen bootargs | sed 's/lcd_rm69380_lattice_fpga_mipi_2k/lcd_of_another_tablet/')"
+start unknown uboot "$image" "$out/panel.dtb" "$ramdisk" "jp.bomb=120"
+log "jingpad-bomb: PMIC watchdog resets the tablet in 120 s (ctrl 0xe)"
+not 'VM: handoff yes|model JingLing JingPad A1'
+# No supply, no charger, no display supply, no GPIO line, no panel.
+never 'pmic (18[3-9a-f]|19)|sc2703 |mmio 3207|mmio 2040'
+reset_normal
+between "$(at 'pmic watchdog reset')" 119 124 "the time bomb"
 echo "vm: ok"

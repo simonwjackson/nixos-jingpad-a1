@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# An adb whose tablet is the directory $TABLET.
+[ -e "$TABLET/props" ] || { echo "adb: no devices/emulators found" >&2; exit 1; }
+[ "$1" = shell ] || exit 1
+case "$2 ${3:-}" in
+  "getprop "*) sed -n "s/^$3=//p" "$TABLET/props" ;;
+  "cat /proc/meminfo") echo "MemTotal:        7932456 kB" ;;
+  "dumpsys battery") echo "  level: $(cat "$TABLET/battery")" ;;
+  *) exit 1 ;;
+esac

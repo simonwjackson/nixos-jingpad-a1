@@ -1,0 +1,560 @@
+dma-fence: value_str callbacks removed, ops RCU-protected and NULLed on
+signal, enable_sw_signaling renamed, seqno is u64, __assign_str() takes
+one argument (6.10).
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_counting_timeline.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_counting_timeline.c
+index 3100859..d534b9d 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_counting_timeline.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_counting_timeline.c
+@@ -123,8 +123,9 @@ pvr_counting_fence_timeline_debug_request(void *data, u32 verbosity,
+ 				  value, timeline->current_value);
+ 		list_for_each_entry(obj, &timeline->active_fences,
+ 				    active_list_entry) {
+-			obj->fence->ops->fence_value_str(obj->fence,
+-							 value, sizeof(value));
++			/* A pvr_sw_fence; its value string is the seqno. */
++			pvr_dma_fence_foreign_value_str(obj->fence, value,
++							sizeof(value));
+ 			PVR_DUMPDEBUG_LOG(pfnDumpDebugPrintf, pvDumpDebugFile,
+ 					  " @%s: val=%llu", value, obj->value);
+ 		}
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.c
+index cccd613..416b735 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.c
+@@ -135,31 +135,27 @@ pvr_fence_context_fences_dump(struct pvr_fence_context *fctx,
+ 		const char *timeline_value_str = "unknown timeline value";
+ 		const char *fence_value_str = "unknown fence value";
+ 
+-		pvr_fence->base.ops->fence_value_str(&pvr_fence->base, value,
+-						     sizeof(value));
++		pvr_fence_value_str(&pvr_fence->base, value, sizeof(value));
+ 		PVR_DUMPDEBUG_LOG(pfnDumpDebugPrintf, pvDumpDebugFile,
+ 				  " @%s", value);
+ 
+ 		if (is_pvr_fence(fence))
+ 			continue;
+ 
+-		if (fence->ops->timeline_value_str) {
+-			fence->ops->timeline_value_str(fence, value,
+-						       sizeof(value));
+-			timeline_value_str = value;
+-		}
++		pvr_dma_fence_foreign_timeline_value_str(fence, value,
++							 sizeof(value));
++		timeline_value_str = value;
+ 
++		rcu_read_lock();
+ 		PVR_DUMPDEBUG_LOG(pfnDumpDebugPrintf, pvDumpDebugFile,
+ 				  " | %s: %s (driver: %s)",
+-				  fence->ops->get_timeline_name(fence),
++				  pvr_dma_fence_timeline_name(fence),
+ 				  timeline_value_str,
+-				  fence->ops->get_driver_name(fence));
++				  pvr_dma_fence_driver_name(fence));
++		rcu_read_unlock();
+ 
+-		if (fence->ops->fence_value_str) {
+-			fence->ops->fence_value_str(fence, value,
+-						    sizeof(value));
+-			fence_value_str = value;
+-		}
++		pvr_dma_fence_foreign_value_str(fence, value, sizeof(value));
++		fence_value_str = value;
+ 
+ 		PVR_DUMPDEBUG_LOG(pfnDumpDebugPrintf, pvDumpDebugFile,
+ 				  " |  @%s (foreign)", value);
+@@ -437,8 +433,8 @@ void pvr_fence_fence_value_str(struct dma_fence *fence, char *str, int size)
+ 		return;
+ 
+ 	snprintf(str, size,
+-		 "%u: (%s%s) refs=%u fwaddr=%#08x enqueue=%u status=%-9s %s%s",
+-		 pvr_fence->fence->seqno,
++		 "%llu: (%s%s) refs=%u fwaddr=%#08x enqueue=%u status=%-9s %s%s",
++		 (unsigned long long)pvr_fence->fence->seqno,
+ 		 test_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT,
+ 			  &pvr_fence->fence->flags) ? "+" : "-",
+ 		 test_bit(DMA_FENCE_FLAG_SIGNALED_BIT,
+@@ -453,6 +449,7 @@ void pvr_fence_fence_value_str(struct dma_fence *fence, char *str, int size)
+ 		 "(foreign)" : "");
+ }
+ 
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ static
+ void pvr_fence_timeline_value_str(struct dma_fence *fence, char *str, int size)
+ {
+@@ -461,6 +458,7 @@ void pvr_fence_timeline_value_str(struct dma_fence *fence, char *str, int size)
+ 	if (pvr_fence)
+ 		pvr_context_value_str(pvr_fence->fctx, str, size);
+ }
++#endif
+ 
+ static bool
+ pvr_fence_enable_signaling(struct dma_fence *fence)
+@@ -532,8 +530,10 @@ pvr_fence_release(struct dma_fence *fence)
+ const struct dma_fence_ops pvr_fence_ops = {
+ 	.get_driver_name = pvr_fence_get_driver_name,
+ 	.get_timeline_name = pvr_fence_get_timeline_name,
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ 	.fence_value_str = pvr_fence_fence_value_str,
+ 	.timeline_value_str = pvr_fence_timeline_value_str,
++#endif
+ 	.enable_signaling = pvr_fence_enable_signaling,
+ 	.signaled = pvr_fence_is_signaled,
+ 	.wait = dma_fence_default_wait,
+@@ -638,8 +638,8 @@ void pvr_fence_foreign_fence_value_str(struct dma_fence *fence, char *str,
+ 	 * shadow copy. This is done as the shadow fence flag bits aren't used.
+ 	 */
+ 	snprintf(str, size,
+-		 "%u: (%s%s) refs=%u fwaddr=%#08x cur=%#08x nxt=%#08x %s",
+-		 fence->seqno,
++		 "%llu: (%s%s) refs=%u fwaddr=%#08x cur=%#08x nxt=%#08x %s",
++		 (unsigned long long)fence->seqno,
+ 		 test_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT,
+ 			  &pvr_fence->fence->flags) ? "+" : "-",
+ 		 test_bit(DMA_FENCE_FLAG_SIGNALED_BIT,
+@@ -651,6 +651,7 @@ void pvr_fence_foreign_fence_value_str(struct dma_fence *fence, char *str,
+ 		 pvr_fence->name);
+ }
+ 
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ static
+ void pvr_fence_foreign_timeline_value_str(struct dma_fence *fence, char *str,
+ 					  int size)
+@@ -660,6 +661,7 @@ void pvr_fence_foreign_timeline_value_str(struct dma_fence *fence, char *str,
+ 	if (pvr_fence)
+ 		pvr_context_value_str(pvr_fence->fctx, str, size);
+ }
++#endif
+ 
+ static bool
+ pvr_fence_foreign_enable_signaling(struct dma_fence *fence)
+@@ -686,9 +688,9 @@ pvr_fence_foreign_release(struct dma_fence *fence)
+ 		struct dma_fence *foreign_fence = pvr_fence->fence;
+ 
+ 		PVR_FENCE_TRACE(&pvr_fence->base,
+-				"released fence for foreign fence %llu#%d (%s)\n",
++				"released fence for foreign fence %llu#%llu (%s)\n",
+ 				(u64) pvr_fence->fence->context,
+-				pvr_fence->fence->seqno, pvr_fence->name);
++				(u64) pvr_fence->fence->seqno, pvr_fence->name);
+ 		trace_pvr_fence_foreign_release(pvr_fence);
+ 
+ 		spin_lock_irqsave(&fctx->list_lock, flags);
+@@ -706,13 +708,23 @@ pvr_fence_foreign_release(struct dma_fence *fence)
+ const struct dma_fence_ops pvr_fence_foreign_ops = {
+ 	.get_driver_name = pvr_fence_foreign_get_driver_name,
+ 	.get_timeline_name = pvr_fence_foreign_get_timeline_name,
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ 	.fence_value_str = pvr_fence_foreign_fence_value_str,
+ 	.timeline_value_str = pvr_fence_foreign_timeline_value_str,
++#endif
+ 	.enable_signaling = pvr_fence_foreign_enable_signaling,
+ 	.wait = pvr_fence_foreign_wait,
+ 	.release = pvr_fence_foreign_release,
+ };
+ 
++void pvr_fence_value_str(struct dma_fence *fence, char *str, int size)
++{
++	if (fence->ops == &pvr_fence_foreign_ops)
++		pvr_fence_foreign_fence_value_str(fence, str, size);
++	else
++		pvr_fence_fence_value_str(fence, str, size);
++}
++
+ static void
+ pvr_fence_foreign_signal_sync(struct dma_fence *fence, struct dma_fence_cb *cb)
+ {
+@@ -729,9 +741,9 @@ pvr_fence_foreign_signal_sync(struct dma_fence *fence, struct dma_fence_cb *cb)
+ 	queue_work(fctx->fence_wq, &fctx->check_status_work);
+ 
+ 	PVR_FENCE_TRACE(&pvr_fence->base,
+-			"foreign fence %llu#%d signalled (%s)\n",
++			"foreign fence %llu#%llu signalled (%s)\n",
+ 			(u64) pvr_fence->fence->context,
+-			pvr_fence->fence->seqno, pvr_fence->name);
++			(u64) pvr_fence->fence->seqno, pvr_fence->name);
+ 
+ 	/* Drop the reference on the base fence */
+ 	dma_fence_put(&pvr_fence->base);
+@@ -822,9 +834,9 @@ pvr_fence_create_from_fence(struct pvr_fence_context *fctx,
+ 	kref_get(&fctx->kref);
+ 
+ 	PVR_FENCE_TRACE(&pvr_fence->base,
+-			"created fence from foreign fence %llu#%d (%s)\n",
++			"created fence from foreign fence %llu#%llu (%s)\n",
+ 			(u64) pvr_fence->fence->context,
+-			pvr_fence->fence->seqno, name);
++			(u64) pvr_fence->fence->seqno, name);
+ 
+ 	err = dma_fence_add_callback(fence, &pvr_fence->cb,
+ 				     pvr_fence_foreign_signal_sync);
+@@ -843,9 +855,9 @@ pvr_fence_create_from_fence(struct pvr_fence_context *fctx,
+ 		 */
+ 		pvr_fence_sync_signal(pvr_fence, PVRSRV_FENCE_FLAG_NONE);
+ 		PVR_FENCE_TRACE(&pvr_fence->base,
+-				"foreign fence %llu#%d already signaled (%s)\n",
++				"foreign fence %llu#%llu already signaled (%s)\n",
+ 				(u64) pvr_fence->fence->context,
+-				pvr_fence->fence->seqno,
++				(u64) pvr_fence->fence->seqno,
+ 				name);
+ 		dma_fence_put(&pvr_fence->base);
+ 	}
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.h b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.h
+index ed437c5..fb68254 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.h
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence.h
+@@ -171,6 +171,9 @@ pvr_fence_create_from_fence(struct pvr_fence_context *fctx,
+ 			    PVRSRV_FENCE fence_fd,
+ 			    const char *name);
+ void pvr_fence_destroy(struct pvr_fence *pvr_fence);
++/* Value string of a pvr_fence (native or foreign shadow). Replaces calls
++ * through dma_fence_ops.fence_value_str, which Linux 7.x removed. */
++void pvr_fence_value_str(struct dma_fence *fence, char *str, int size);
+ int pvr_fence_sw_signal(struct pvr_fence *pvr_fence);
+ int pvr_fence_sw_error(struct pvr_fence *pvr_fence);
+ 
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence_trace.h b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence_trace.h
+index cc95fe3..8e38e68 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence_trace.h
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_fence_trace.h
+@@ -41,6 +41,18 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
++/* Linux 6.10 dropped the source argument of __assign_str(); __string()
++ * already names it. The old macro ended in a semicolon and some callers
++ * rely on that; the new one is a do-while without one, so add it. */
++#if !defined(PVR_TRACE_ASSIGN_STR)
++#include <linux/version.h>
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0))
++#define PVR_TRACE_ASSIGN_STR(dst, src) __assign_str(dst);
++#else
++#define PVR_TRACE_ASSIGN_STR(dst, src) __assign_str(dst, src)
++#endif
++#endif
++
+ #undef TRACE_SYSTEM
+ #define TRACE_SYSTEM pvr_fence
+ 
+@@ -63,7 +75,7 @@ DECLARE_EVENT_CLASS(pvr_fence_context,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, fctx->name)
++		PVR_TRACE_ASSIGN_STR(name, fctx->name)
+ 		pvr_context_value_str(fctx, __entry->val,
+ 			sizeof(__entry->val));
+ 	),
+@@ -108,11 +120,11 @@ DECLARE_EVENT_CLASS(pvr_fence,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(driver,
++		PVR_TRACE_ASSIGN_STR(driver,
+ 			fence->base.ops->get_driver_name(&fence->base))
+-		__assign_str(timeline,
++		PVR_TRACE_ASSIGN_STR(timeline,
+ 			fence->base.ops->get_timeline_name(&fence->base))
+-		fence->base.ops->fence_value_str(&fence->base,
++		pvr_fence_value_str(&fence->base,
+ 			__entry->val, sizeof(__entry->val));
+ 		__entry->context = fence->base.context;
+ 	),
+@@ -155,39 +167,27 @@ DECLARE_EVENT_CLASS(pvr_fence_foreign,
+ 		__array(char, val, 128)
+ 		__field(u64, context)
+ 		__string(foreign_driver,
+-			fence->fence->ops->get_driver_name ?
+-			fence->fence->ops->get_driver_name(fence->fence) :
+-			"unknown")
++			pvr_dma_fence_driver_name(fence->fence))
+ 		__string(foreign_timeline,
+-			fence->fence->ops->get_timeline_name ?
+-			fence->fence->ops->get_timeline_name(fence->fence) :
+-			"unknown")
++			pvr_dma_fence_timeline_name(fence->fence))
+ 		__array(char, foreign_val, 128)
+ 		__field(u64, foreign_context)
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(driver,
++		PVR_TRACE_ASSIGN_STR(driver,
+ 			fence->base.ops->get_driver_name(&fence->base))
+-		__assign_str(timeline,
++		PVR_TRACE_ASSIGN_STR(timeline,
+ 			fence->base.ops->get_timeline_name(&fence->base))
+-		fence->base.ops->fence_value_str(&fence->base, __entry->val,
++		pvr_fence_value_str(&fence->base, __entry->val,
+ 			sizeof(__entry->val));
+ 		__entry->context = fence->base.context;
+-		__assign_str(foreign_driver,
+-			fence->fence->ops->get_driver_name ?
+-			fence->fence->ops->get_driver_name(fence->fence) :
+-			"unknown")
+-		__assign_str(foreign_timeline,
+-			fence->fence->ops->get_timeline_name ?
+-			fence->fence->ops->get_timeline_name(fence->fence) :
+-			"unknown")
+-		fence->fence->ops->fence_value_str ?
+-			fence->fence->ops->fence_value_str(
+-				fence->fence, __entry->foreign_val,
+-				sizeof(__entry->foreign_val)) :
+-			(void) strlcpy(__entry->foreign_val,
+-				"unknown", sizeof(__entry->foreign_val));
++		PVR_TRACE_ASSIGN_STR(foreign_driver,
++			pvr_dma_fence_driver_name(fence->fence))
++		PVR_TRACE_ASSIGN_STR(foreign_timeline,
++			pvr_dma_fence_timeline_name(fence->fence))
++		pvr_dma_fence_foreign_value_str(fence->fence,
++			__entry->foreign_val, sizeof(__entry->foreign_val));
+ 		__entry->foreign_context = fence->fence->context;
+ 	),
+ 
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_linux_fence.h b/rogue/driver/kernel/drivers/staging/imgtec/pvr_linux_fence.h
+index 4b491b3..398af63 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_linux_fence.h
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_linux_fence.h
+@@ -104,4 +104,79 @@ dma_fence_wait_timeout(struct dma_fence *fence, bool intr, signed long timeout)
+ 
+ #endif
+ 
++/*
++ * JingPad mainline port. The fence API changes below were checked against
++ * Linux 7.3.6 only; the release where each one landed was not checked, so
++ * they switch at 7.0.
++ *
++ *  - dma_fence_ops lost the optional fence_value_str/timeline_value_str
++ *    debug callbacks.
++ *  - dma_fence_enable_sw_signaling() is now dma_fence_enable_signaling().
++ *  - dma_fence.ops is RCU-protected, and the core sets it to NULL when a
++ *    fence without release and wait callbacks signals. A foreign fence's
++ *    ops must not be called directly; dma_fence_driver_name() and
++ *    dma_fence_timeline_name() handle that, under rcu_read_lock().
++ */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0))
++#define dma_fence_enable_sw_signaling dma_fence_enable_signaling
++#else
++#define PVR_DMA_FENCE_OPS_HAVE_VALUE_STR
++#endif
++
++#include <linux/rcupdate.h>
++#include <linux/string.h>
++
++/* Driver name of any fence. Call under rcu_read_lock() and copy the
++ * string before unlocking. */
++static inline const char *pvr_dma_fence_driver_name(struct dma_fence *fence)
++{
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0))
++	return (const char *)dma_fence_driver_name(fence);
++#else
++	return fence->ops->get_driver_name ?
++		fence->ops->get_driver_name(fence) : "unknown";
++#endif
++}
++
++/* Timeline name of any fence. Call under rcu_read_lock() and copy the
++ * string before unlocking. */
++static inline const char *pvr_dma_fence_timeline_name(struct dma_fence *fence)
++{
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0))
++	return (const char *)dma_fence_timeline_name(fence);
++#else
++	return fence->ops->get_timeline_name ?
++		fence->ops->get_timeline_name(fence) : "unknown";
++#endif
++}
++
++/* Value string of a fence the DDK did not create. Without the callback
++ * the seqno is the best the core offers. */
++static inline void pvr_dma_fence_foreign_value_str(struct dma_fence *fence,
++						    char *str, int size)
++{
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
++	if (fence->ops->fence_value_str)
++		fence->ops->fence_value_str(fence, str, size);
++	else
++		strscpy(str, "unknown", size);
++#else
++	snprintf(str, size, "%llu", (unsigned long long)fence->seqno);
++#endif
++}
++
++/* Timeline value string of a fence the DDK did not create. */
++static inline void pvr_dma_fence_foreign_timeline_value_str(
++	struct dma_fence *fence, char *str, int size)
++{
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
++	if (fence->ops->timeline_value_str)
++		fence->ops->timeline_value_str(fence, str, size);
++	else
++		strscpy(str, "unknown", size);
++#else
++	strscpy(str, "unknown", size);
++#endif
++}
++
+ #endif /* !defined(__PVR_LINUX_FENCE_H__) */
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_sw_fence.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_sw_fence.c
+index 9200af7..d7572b6 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_sw_fence.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_sw_fence.c
+@@ -50,6 +50,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <linux/bug.h>
+ 
+ #include "pvr_sw_fence.h"
++#include "kernel_compatibility.h"
+ 
+ struct pvr_sw_fence_context {
+ 	struct kref kref;
+@@ -99,9 +100,10 @@ static const char *pvr_sw_fence_get_timeline_name(struct dma_fence *fence)
+ 	return pvr_sw_fence_context_name(pvr_sw_fence->fence_context);
+ }
+ 
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ static void pvr_sw_fence_value_str(struct dma_fence *fence, char *str, int size)
+ {
+-	snprintf(str, size, "%d", fence->seqno);
++	snprintf(str, size, "%llu", (unsigned long long)fence->seqno);
+ }
+ 
+ static void pvr_sw_fence_timeline_value_str(struct dma_fence *fence,
+@@ -111,6 +113,7 @@ static void pvr_sw_fence_timeline_value_str(struct dma_fence *fence,
+ 
+ 	pvr_sw_fence_context_value_str(pvr_sw_fence->fence_context, str, size);
+ }
++#endif
+ 
+ static bool pvr_sw_fence_enable_signaling(struct dma_fence *fence)
+ {
+@@ -144,8 +147,10 @@ static void pvr_sw_fence_release(struct dma_fence *fence)
+ static const struct dma_fence_ops pvr_sw_fence_ops = {
+ 	.get_driver_name = pvr_sw_fence_get_driver_name,
+ 	.get_timeline_name = pvr_sw_fence_get_timeline_name,
++#if defined(PVR_DMA_FENCE_OPS_HAVE_VALUE_STR)
+ 	.fence_value_str = pvr_sw_fence_value_str,
+ 	.timeline_value_str = pvr_sw_fence_timeline_value_str,
++#endif
+ 	.enable_signaling = pvr_sw_fence_enable_signaling,
+ 	.wait = dma_fence_default_wait,
+ 	.release = pvr_sw_fence_release,
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_sync_file.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_sync_file.c
+index c460aab..6cdcd8e 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_sync_file.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_sync_file.c
+@@ -998,20 +998,22 @@ static void _dump_sync_point(struct dma_fence *fence,
+ 							  DUMPDEBUG_PRINTF_FUNC *dump_debug_printf,
+ 							  void *dump_debug_file)
+ {
+-	const struct dma_fence_ops *fence_ops = fence->ops;
+ 	bool signaled = dma_fence_is_signaled(fence);
+ 	char time[16] = { '\0' };
+ 
+-	fence_ops->timeline_value_str(fence, time, sizeof(time));
++	pvr_dma_fence_foreign_timeline_value_str(fence, time, sizeof(time));
++
++	rcu_read_lock();
+ 
+ 	PVR_DUMPDEBUG_LOG(dump_debug_printf,
+ 					  dump_debug_file,
+-					  "<%p> Seq#=%u TS=%s State=%s TLN=%s",
++					  "<%p> Seq#=%llu TS=%s State=%s TLN=%s",
+ 					  fence,
+-					  fence->seqno,
++					  (unsigned long long)fence->seqno,
+ 					  time,
+ 					  (signaled) ? "Signalled" : "Active",
+-					  fence_ops->get_timeline_name(fence));
++					  pvr_dma_fence_timeline_name(fence));
++	rcu_read_unlock();
+ }
+ 
+ static void _dump_fence(struct dma_fence *fence,
+diff --git a/rogue/driver/services/server/env/linux/rogue_trace_events.h b/rogue/driver/services/server/env/linux/rogue_trace_events.h
+index a0d9b32..8ba0e8f 100644
+--- a/rogue/driver/services/server/env/linux/rogue_trace_events.h
++++ b/rogue/driver/services/server/env/linux/rogue_trace_events.h
+@@ -38,6 +38,18 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
++/* Linux 6.10 dropped the source argument of __assign_str(); __string()
++ * already names it. The old macro ended in a semicolon and some callers
++ * rely on that; the new one is a do-while without one, so add it. */
++#if !defined(PVR_TRACE_ASSIGN_STR)
++#include <linux/version.h>
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0))
++#define PVR_TRACE_ASSIGN_STR(dst, src) __assign_str(dst);
++#else
++#define PVR_TRACE_ASSIGN_STR(dst, src) __assign_str(dst, src)
++#endif
++#endif
++
+ #undef TRACE_SYSTEM
+ #define TRACE_SYSTEM rogue
+ 
+@@ -89,9 +101,9 @@ TRACE_EVENT_FN(rogue_fence_update,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(comm, comm);
+-		__assign_str(cmd, cmd);
+-		__assign_str(dm, dm);
++		PVR_TRACE_ASSIGN_STR(comm, comm);
++		PVR_TRACE_ASSIGN_STR(cmd, cmd);
++		PVR_TRACE_ASSIGN_STR(dm, dm);
+ 		__entry->ctx_id = ctx_id;
+ 		__entry->offset = offset;
+ 		__entry->sync_fwaddr = sync_fwaddr;
+@@ -136,9 +148,9 @@ TRACE_EVENT_FN(rogue_fence_check,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(comm, comm);
+-		__assign_str(cmd, cmd);
+-		__assign_str(dm, dm);
++		PVR_TRACE_ASSIGN_STR(comm, comm);
++		PVR_TRACE_ASSIGN_STR(cmd, cmd);
++		PVR_TRACE_ASSIGN_STR(dm, dm);
+ 		__entry->ctx_id = ctx_id;
+ 		__entry->offset = offset;
+ 		__entry->sync_fwaddr = sync_fwaddr;
+@@ -176,7 +188,7 @@ TRACE_EVENT(rogue_job_enqueue,
+ 		__entry->ctx_id = ctx_id;
+ 		__entry->int_id = int_id;
+ 		__entry->ext_id = ext_id;
+-		__assign_str(kick_type, kick_type);
++		PVR_TRACE_ASSIGN_STR(kick_type, kick_type);
+ 	),
+ 
+ 	TP_printk("ctx_id=%lu int_id=%lu ext_id=%lu kick_type=%s",
+@@ -205,7 +217,7 @@ TRACE_EVENT(rogue_sched_switch,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(work_type, work_type);
++		PVR_TRACE_ASSIGN_STR(work_type, work_type);
+ 		__entry->switch_type = switch_type;
+ 		__entry->timestamp = timestamp;
+ 		__entry->next_ctx_id = next_ctx_id;
+@@ -243,8 +255,8 @@ TRACE_EVENT(rogue_create_fw_context,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(comm, comm);
+-		__assign_str(dm, dm);
++		PVR_TRACE_ASSIGN_STR(comm, comm);
++		PVR_TRACE_ASSIGN_STR(dm, dm);
+ 		__entry->ctx_id = ctx_id;
+ 	),
+ 
+@@ -525,7 +537,7 @@ TRACE_EVENT_FN(rogue_firmware_activity,
+ 
+ 	TP_fast_assign(
+ 		__entry->timestamp = timestamp;
+-		__assign_str(task, task);
++		PVR_TRACE_ASSIGN_STR(task, task);
+ 		__entry->fw_event = fw_event;
+ 	),
+ 

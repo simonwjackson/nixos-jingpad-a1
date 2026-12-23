@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * An overlay with the targets and the shape of the one in the partition "dtbo" of a stock
+ * tablet: the buttons again, a fingerprint reader, and nodes under six labels. U-Boot
+ * applies it to the tree of every image that it starts. The stock one is not ours to
+ * publish; `jingpad flash --overlay dtbo.img` tries the real one.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment {
+		target-path = "/";
+		__overlay__ {
+			gpio-keys {
+				key-volumedown { gpios = <&ap_gpio 124 1>; wakeup-source; };
+				key-volumeup { gpios = <&pmic_eic 4 0>; wakeup-source; };
+				key-power { gpios = <&pmic_eic 1 1>; wakeup-source; };
+			};
+			fingerprint@0 { rst-gpios = <&ap_gpio 61 0>; irq-gpios = <&eic_async 29 0>; };
+		};
+	};
+	fragment@0 { target = <&i2c3>; __overlay__ { status = "okay"; touch@10 { reg = <0x10>; }; }; };
+	fragment@1 { target = <&spi1>; __overlay__ { status = "okay"; bridge@0 { reg = <0>; }; }; };
+	fragment@2 { target = <&spi0>; __overlay__ { status = "okay"; finger@0 { reg = <0>; }; }; };
+	fragment@3 { target = <&spi3>; __overlay__ { status = "okay"; finger@0 { reg = <0>; }; }; };
+	fragment@4 { target = <&ddr_dfs>; __overlay__ { sprd-freq = <1 2 3>; }; };
+};

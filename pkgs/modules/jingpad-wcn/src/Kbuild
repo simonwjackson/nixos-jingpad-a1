@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The Wi-Fi and Bluetooth driver (README.md in the directory above).
+obj-m := jingpad_wcn.o
+jingpad_wcn-y := pci.o edma.o transport.o commands.o station.o fullmac.o datapath.o bt.o device.o
+# WCN_SLEEP=y adds the hooks for system sleep.
+ccflags-$(WCN_SLEEP) += -DWCN_SLEEP

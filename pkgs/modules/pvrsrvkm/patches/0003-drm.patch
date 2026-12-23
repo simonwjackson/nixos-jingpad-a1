@@ -1,0 +1,176 @@
+DRM: drmP.h removed (5.5), DRM_UNLOCKED, dev_priv_size and .date
+removed, managed drm_mode_config_init (5.8), void platform remove (6.11),
+MODULE_IMPORT_NS("DMA_BUF") (5.16/6.13).
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
+index 1991c33..f5ca372 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
+@@ -43,9 +43,20 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
++#include <linux/version.h>
+ #include <drm/drm.h>
+-#include <drm/drmP.h> /* include before drm_crtc.h for kernels older than 3.9 */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 5, 0))
++/* drmP.h was removed in Linux 5.5. */
++#include <drm/drm_device.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_file.h>
++#include <drm/drm_ioctl.h>
++#include <drm/drm_print.h>
++#else
++#include <drm/drmP.h>
++#endif
+ #include <drm/drm_crtc.h>
++#include <drm/drm_mode_config.h>
+ #include <linux/device.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -152,7 +163,15 @@ int pvr_drm_load(struct drm_device *ddev, unsigned long flags)
+ 		goto err_device_destroy;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
++	err = drm_mode_config_init(ddev);
++	if (err) {
++		PVRSRVCommonDeviceDeinit(priv->dev_node);
++		goto err_device_destroy;
++	}
++#else
+ 	drm_mode_config_init(ddev);
++#endif
+ 
+ 	return 0;
+ 
+@@ -181,7 +200,11 @@ void pvr_drm_unload(struct drm_device *ddev)
+ 
+ 	DRM_DEBUG_DRIVER("device %p\n", ddev->dev);
+ 
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0))
++	/* From Linux 5.8 drm_mode_config_init() is managed: the DRM core runs
++	 * the cleanup when the last drm_dev_put() releases the device. */
+ 	drm_mode_config_cleanup(ddev);
++#endif
+ 
+ 	PVRSRVCommonDeviceDeinit(priv->dev_node);
+ 
+@@ -232,7 +255,12 @@ static void pvr_drm_release(struct drm_device *ddev, struct drm_file *dfile)
+  * taken.
+  */
+ static struct drm_ioctl_desc pvr_drm_ioctls[] = {
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
++	/* DRM_UNLOCKED was removed; every driver ioctl is unlocked. */
++	DRM_IOCTL_DEF_DRV(PVR_SRVKM_CMD, PVRSRV_BridgeDispatchKM, DRM_RENDER_ALLOW)
++#else
+ 	DRM_IOCTL_DEF_DRV(PVR_SRVKM_CMD, PVRSRV_BridgeDispatchKM, DRM_RENDER_ALLOW | DRM_UNLOCKED)
++#endif
+ };
+ 
+ #if defined(CONFIG_COMPAT)
+@@ -273,7 +301,9 @@ static const struct file_operations pvr_drm_fops = {
+ const struct drm_driver pvr_drm_generic_driver = {
+ 	.driver_features	= DRIVER_MODESET | DRIVER_RENDER,
+ 
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0))
+ 	.dev_priv_size		= 0,
++#endif
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0))
+ 	.load			= NULL,
+ 	.unload			= NULL,
+@@ -290,7 +320,9 @@ const struct drm_driver pvr_drm_generic_driver = {
+ 
+ 	.name			= PVR_DRM_DRIVER_NAME,
+ 	.desc			= PVR_DRM_DRIVER_DESC,
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 0))
+ 	.date			= PVR_DRM_DRIVER_DATE,
++#endif
+ 	.major			= PVRVERSION_MAJ,
+ 	.minor			= PVRVERSION_MIN,
+ 	.patchlevel		= PVRVERSION_BUILD,
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drv.h b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drv.h
+index 835c7f1..85c664a 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drv.h
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drv.h
+@@ -47,7 +47,16 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #define __PVR_DRV_H__
+ 
+ #include <linux/version.h>
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 5, 0))
++/* drmP.h was removed in Linux 5.5. */
++#include <drm/drm_device.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_file.h>
++#include <drm/drm_ioctl.h>
++#include <drm/drm_print.h>
++#else
+ #include <drm/drmP.h>
++#endif
+ #include <linux/pm.h>
+ 
+ struct file;
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_platform_drv.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_platform_drv.c
+index c9ef6a4..68c5706 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_platform_drv.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_platform_drv.c
+@@ -43,8 +43,9 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */ /**************************************************************************/
+ 
+-#include <drm/drmP.h>
++#include <linux/dma-mapping.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/version.h>
+ 
+@@ -56,6 +57,14 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ /* This header must always be included last */
+ #include "kernel_compatibility.h"
+ 
++/* dma-buf exports are in the DMA_BUF symbol namespace from Linux 5.16;
++ * 6.13 made the macro take a string. */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++MODULE_IMPORT_NS("DMA_BUF");
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0))
++MODULE_IMPORT_NS(DMA_BUF);
++#endif
++
+ static struct drm_driver pvr_drm_platform_driver;
+ 
+ #if defined(MODULE) && !defined(PVR_LDM_PLATFORM_PRE_REGISTERED)
+@@ -208,7 +217,12 @@ err_drm_dev_put:
+ #endif
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0))
++/* platform_driver.remove returns void from Linux 6.11. */
++static void pvr_remove(struct platform_device *pdev)
++#else
+ static int pvr_remove(struct platform_device *pdev)
++#endif
+ {
+ 	struct drm_device *ddev = platform_get_drvdata(pdev);
+ 
+@@ -227,7 +241,9 @@ static int pvr_remove(struct platform_device *pdev)
+ #else
+ 	drm_put_dev(ddev);
+ #endif
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0))
+ 	return 0;
++#endif
+ }
+ 
+ static void pvr_shutdown(struct platform_device *pdev)
+diff --git a/rogue/driver/services/server/env/linux/pvr_bridge_k.c b/rogue/driver/services/server/env/linux/pvr_bridge_k.c
+index 534bde2..415aeb2 100644
+--- a/rogue/driver/services/server/env/linux/pvr_bridge_k.c
++++ b/rogue/driver/services/server/env/linux/pvr_bridge_k.c
+@@ -57,7 +57,6 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include "rgx_bvnc_defs_km.h"
+ #include "pvrsrv_bridge_init.h"
+ 
+-#include <drm/drmP.h>
+ #include "pvr_drm.h"
+ #include "pvr_drv.h"
+ 

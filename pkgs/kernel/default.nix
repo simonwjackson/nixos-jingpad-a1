@@ -16,8 +16,12 @@ let
   version = "7.3.6";
   cross = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc;
   extra = if variant == null then null else ./variants + "/${variant}";
+  # In the order of their numbers.
   patchesIn =
-    dir: lib.filter (lib.hasSuffix ".patch") (map toString (lib.filesystem.listFilesRecursive dir));
+    dir:
+    map (name: dir + "/${name}") (
+      lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir dir))
+    );
 
   # The whole patched tree, for the kernel, for its configuration and for modules.
   source =
@@ -51,6 +55,8 @@ let
 
   nativeBuildInputs = with pkgs; [
     cross
+    # For the programs that Kbuild runs itself.
+    stdenv.cc
     bc
     bison
     flex
@@ -86,6 +92,9 @@ let
       fragments,
       allPlatforms ? false,
     }:
+    let
+      files = lib.concatMapStringsSep " " (file: "${file}") fragments;
+    in
     pkgs.runCommand "jingpad-a1-${version}.config" { inherit nativeBuildInputs buildInputs; } ''
       ${hostFlags}
       mkdir obj
@@ -96,10 +105,10 @@ let
         sed -nE 's/^(menu)?config (ARCH_[A-Z0-9_]+)$/\2/p' ${source}/arch/arm64/Kconfig.platforms |
           grep -vx ARCH_SPRD | sed 's/.*/# CONFIG_& is not set/' >> obj/.config
       ''}
-      cat ${toString fragments} >> obj/.config
+      cat ${files} >> obj/.config
       # Kconfig takes the last value of a symbol.
       kmake olddefconfig 2> warnings || { cat warnings; exit 1; }
-      cat ${toString fragments} |
+      cat ${files} |
         sed -n 's/^# \(CONFIG_[A-Za-z0-9_]*\) is not set$/\1=n/p; /^CONFIG_/p' |
         awk -F= '{ last[$1] = $0 } END { for (k in last) print last[k] }' |
         while IFS='=' read -r k v; do

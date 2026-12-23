@@ -1,0 +1,31 @@
+#!/vm/busybox sh
+# Runs before the real /init, only in QEMU: it gives the machine a USB controller, and
+# makes the computer at the other end of the cable a port of a bridge to QEMU's network.
+# So a packet from outside goes through the real USB network of the tablet.
+b=/vm/busybox
+$b mkdir -p /proc
+$b mount -t proc proc /proc
+for module in /vm/*.ko; do $b insmod "$module" || echo "<3>vm-init: no $module" > /proc/self/fd/1; done
+(
+  # bridge.ko makes this with a write, so no program for bridges is needed.
+  $b mkdir -p /vm/sys
+  $b mount -t sysfs sysfs /vm/sys
+  $b ip link add vm-bridge type bridge
+  $b ip link set eth0 down
+  $b ip link set eth0 name vm-net
+  $b ip link set vm-net master vm-bridge up
+  $b ip link set vm-bridge up
+  while :; do
+    for card in /vm/sys/class/net/*; do
+      name=${card##*/}
+      if [ "$($b cat "$card/address")" = 02:a1:00:00:00:01 ] && [ "$name" != vm-cable ]; then
+        $b ip link set "$name" down
+        $b ip link set "$name" name vm-cable
+        $b ip link set vm-cable master vm-bridge up
+      fi
+    done
+    $b sleep 1
+  done
+) < /dev/null > /dev/null 2>&1 &
+$b umount /proc
+exec /init

@@ -1,0 +1,120 @@
+GPU OPP cap as a module parameter, default the lowest OPP.
+- On the tablet a hotplug opener (inferred systemd-logind) opened the new
+  DRM device 32 ms after it registered and started the firmware before the
+  load script wrote the devfreq max_freq cap. Only the userspace governor
+  held 384 MHz.
+- dvfs_max_index (default 0) disables every OPP above that index in
+  InitDVFS(), after the OPP table is read from the device tree and before
+  GetOPPValues() and the devfreq device. devfreq then knows only the
+  enabled OPPs: scaling_max_freq, the frequency table and every target
+  (devfreq_recommended_opp) stop at the cap, for any governor and any
+  max_freq or set_freq write. Nothing in the kernel enables an OPP again.
+- A value outside 0..count-1 fails the probe. Logs the cap.
+diff --git a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+index b027659..e329319 100644
+--- a/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
++++ b/rogue/driver/services/server/env/linux/pvr_dvfs_device.c
+@@ -255,6 +255,87 @@ static int FillOPPTable(struct device *dev)
+ 	return 0;
+ }
+ 
++/*
++ * The highest OPP the GPU may run at, counted from 0 = the lowest
++ * (384 MHz on the ROC1 board). InitDVFS() disables every OPP above it
++ * before the devfreq device exists, so no governor, no max_freq write and
++ * no first opener can start the firmware above it: devfreq picks only
++ * enabled OPPs. The default 0 keeps the GPU at the lowest OPP until the
++ * higher ones are qualified on mainline.
++ */
++static int pvr_dvfs_max_index;
++module_param_named(dvfs_max_index, pvr_dvfs_max_index, int, 0444);
++MODULE_PARM_DESC(dvfs_max_index, "Highest GPU OPP index, 0 = lowest (default) up to the OPP count - 1");
++
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
++/* Disable every OPP above index pvr_dvfs_max_index (see the parameter). */
++static int CapOPPTable(struct device *dev)
++{
++	struct dev_pm_opp *opp;
++	unsigned long freq = 0, cap;
++	int count, i, disabled = 0, err;
++
++	count = dev_pm_opp_get_opp_count(dev);
++	if (count <= 0)
++	{
++		dev_err(dev, "dvfs_max_index: no OPPs (%d)\n", count);
++		return count < 0 ? count : -ENODEV;
++	}
++	if (pvr_dvfs_max_index < 0 || pvr_dvfs_max_index >= count)
++	{
++		dev_err(dev, "dvfs_max_index=%d: want 0 to %d\n", pvr_dvfs_max_index, count - 1);
++		return -EINVAL;
++	}
++
++	for (i = 0; ; i++, freq++)
++	{
++		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
++		if (IS_ERR(opp))
++		{
++			return PTR_ERR(opp);
++		}
++		dev_pm_opp_put(opp);
++		if (i == pvr_dvfs_max_index)
++		{
++			break;
++		}
++	}
++	cap = freq;
++
++	for (freq = cap + 1; ; freq++)
++	{
++		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
++		if (IS_ERR(opp))
++		{
++			err = PTR_ERR(opp);
++			if (err != -ERANGE)
++			{
++				return err;
++			}
++			break;
++		}
++		dev_pm_opp_put(opp);
++		err = dev_pm_opp_disable(dev, freq);
++		if (err)
++		{
++			dev_err(dev, "dvfs_max_index: could not disable %lu Hz, %d\n", freq, err);
++			return err;
++		}
++		disabled++;
++	}
++
++	if (dev_pm_opp_get_opp_count(dev) != pvr_dvfs_max_index + 1)
++	{
++		dev_err(dev, "dvfs_max_index: %d OPPs left, want %d\n",
++			dev_pm_opp_get_opp_count(dev), pvr_dvfs_max_index + 1);
++		return -EINVAL;
++	}
++	dev_info(dev, "dvfs_max_index %d: highest OPP %lu Hz, %d OPPs disabled\n",
++		 pvr_dvfs_max_index, cap, disabled);
++	return 0;
++}
++#endif
++
+ static int GetOPPValues(struct device *dev,
+                         unsigned long *min_freq,
+                         unsigned long *min_volt,
+@@ -475,6 +556,15 @@ PVRSRV_ERROR InitDVFS(PPVRSRV_DEVICE_NODE psDeviceNode)
+ 		}
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
++	err = CapOPPTable(psDev);
++	if (err)
++	{
++		eError = TO_IMG_ERR(err);
++		goto err_exit;
++	}
++#endif
++
+ 	err = GetOPPValues(psDev, &min_freq, &min_volt, &max_freq);
+ 	if (err)
+ 	{

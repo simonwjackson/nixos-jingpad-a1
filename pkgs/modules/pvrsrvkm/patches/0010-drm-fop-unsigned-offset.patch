@@ -1,0 +1,30 @@
+DRM file operations: FOP_UNSIGNED_OFFSET.
+- 4.14 drm_open_helper() set FMODE_UNSIGNED_OFFSET on every DRM file
+  itself (drm_file.c:215, UBports e81d25a48). 7.3.6 has the flag in
+  file_operations.fop_flags, and drm_open_helper() refuses every open
+  with -EINVAL and WARN_ON_ONCE when the driver does not set it
+  (drm_file.c:329). The first open by logind hit that warning on the tablet.
+- The flag also lets mmap() take any vm_pgoff (mm/mmap.c
+  file_mmap_ok()); PVRSRV_MMap() uses a PMR handle as vm_pgoff, as on
+  4.14.
+- The 6.12 gate is not verified; only 7.3.6 is built.
+diff --git a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
+index f5ca372..aea48fd 100644
+--- a/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
++++ b/rogue/driver/kernel/drivers/staging/imgtec/pvr_drm.c
+@@ -278,6 +278,15 @@ static long pvr_compat_ioctl(struct file *file, unsigned int cmd,
+ 
+ static const struct file_operations pvr_drm_fops = {
+ 	.owner			= THIS_MODULE,
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
++	/*
++	 * drm_open_helper() used to set FMODE_UNSIGNED_OFFSET on every DRM
++	 * file. The flag is now FOP_UNSIGNED_OFFSET in the file operations,
++	 * and drm_open_helper() refuses the open (-EINVAL and a WARNING)
++	 * without it. PVRSRV_MMap() takes a PMR handle as vm_pgoff.
++	 */
++	.fop_flags		= FOP_UNSIGNED_OFFSET,
++#endif
+ 	.open			= drm_open,
+ 	.release		= drm_release,
+ 	/*

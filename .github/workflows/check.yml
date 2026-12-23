@@ -1,0 +1,21 @@
+# Every push and pull request: the evaluation of everything, and the tests that need
+# neither a kernel nor a virtual machine (docs/contributing.md, "Checks"). GitHub's
+# runners cannot build an aarch64 kernel in a sensible time.
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - name: Evaluate everything
+        run: nix flake check --no-build --show-trace
+      - name: Run the light checks
+        run: |
+          nix eval --raw .#light-checks --apply 'names: builtins.concatStringsSep "\n" (map (n: ".#checks.x86_64-linux.${n}") names)' |
+            xargs nix build --no-link --print-build-logs

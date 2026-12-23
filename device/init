@@ -1,0 +1,145 @@
+#!/bin/busybox sh
+# PID 1 of the boot image (docs/boot-chain.md). In this order:
+#
+# 1. USB: a network and a serial port to the computer. Before anything else, because the
+#    screen is dark and this is the only way in. It waits for nothing.
+# 2. Every partition except userdata becomes read-only until the next start.
+# 3. The NixOS system in the file on userdata starts. When there is none, when a check
+#    fails, or with "jingpad.rescue" on the command line, this script stays: the rescue.
+#
+# The time bomb: jp.bomb= on the command line armed the watchdog of the PMIC, 120 seconds.
+# Nothing feeds it on the way to NixOS, so a start that hangs ends in a reset. systemd
+# feeds it later, and the rescue does while it runs.
+set -u
+export PATH=/bin
+/bin/busybox --install -s /bin
+mkdir -p /proc /sys /dev /tmp /run /data /root /config
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /tmp
+# shellcheck source=device/functions
+. /lib/jingpad/functions
+
+has() { grep -qw "$1" /proc/cmdline; }
+
+# The gadget stays as it is when NixOS starts: modules/usb-gadget.nix finds it.
+usb() {
+  mount -t configfs configfs /config || return 1
+  g=/config/usb_gadget/jingpad
+  mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/rndis.usb0 $g/functions/acm.usb0
+  # The Linux Foundation's IDs for a gadget with more than one function.
+  echo 0x1d6b > $g/idVendor
+  echo 0x0104 > $g/idProduct
+  echo jingpad-a1 > $g/strings/0x409/serialnumber
+  echo NixOS > $g/strings/0x409/manufacturer
+  echo "$USB_PRODUCT" > $g/strings/0x409/product
+  echo "$USB_HOST_MAC" > $g/functions/rndis.usb0/host_addr
+  echo "$USB_DEVICE_MAC" > $g/functions/rndis.usb0/dev_addr
+  echo "RNDIS + ACM" > $g/configs/c.1/strings/0x409/configuration
+  ln -s $g/functions/rndis.usb0 $g/configs/c.1/
+  ln -s $g/functions/acm.usb0 $g/configs/c.1/
+  # The controller can come after this script.
+  for _ in $(seq 20); do
+    udc=$(ls /sys/class/udc | head -n1)
+    [ -z "$udc" ] || break
+    sleep 1
+  done
+  [ -n "$udc" ] || { log "no USB controller after 20 seconds"; return 1; }
+  echo "$udc" > $g/UDC || return 1
+  ip link set lo up
+  ip address add "$USB_ADDRESS/24" dev usb0
+  ip link set usb0 up
+  log "USB is up on $udc, $USB_ADDRESS"
+}
+
+# Android's "adb reboot recovery" and U-Boot's fastboot leave a command in the partition
+# misc. While it is there U-Boot starts recovery every time, also after a reset, and no
+# key changes that. Android's own recovery removes it, so this does too.
+clear_recovery_command() {
+  misc=$(partition misc) || return 0
+  [ "$(head -c 13 "$misc")" = boot-recovery ] || return 0
+  dd if=/dev/zero of="$misc" bs=2048 count=1 conv=fsync 2> /dev/null
+  log "removed the command boot-recovery from misc"
+}
+
+# Only these three may ever be written, and only by the programs that need it: userdata
+# holds the system, recovery and boot the boot image. Everything else belongs to this one
+# tablet (radio calibration, addresses) or to its bootloader.
+protect() {
+  for entry in /sys/class/block/sd*/uevent; do
+    # A disk that is read-only makes its partitions read-only too, so the one with
+    # userdata stays as it is.
+    ! grep -qsx PARTNAME=userdata "$entry" "${entry%/uevent}"/sd*/uevent || continue
+    node=/dev/$(basename "${entry%/uevent}")
+    blockdev --setro "$node" || log "$node is still writable"
+  done
+}
+
+system() {
+  open_root rw || return 1
+  attempt=/root/var/lib/jingpad/start-attempt
+  if [ -e $attempt ] && [ "$1" != again ]; then
+    # modules/boot.nix removes the file when sshd runs.
+    log "the last start of the system did not reach SSH. This one stays in the rescue"
+    rm $attempt
+    close_root
+    return 1
+  fi
+  profile=$(resolve_profile) || { log "the root has no system"; close_root; return 1; }
+  mkdir -p /root/var/lib/jingpad
+  : > $attempt
+  sync
+  log "starting $profile"
+  killall telnetd tcpsvd udhcpd 2> /dev/null
+  # Hard, so that it cannot stop the timer: the deadline must stand until systemd feeds.
+  killall -9 watchdog 2> /dev/null
+  [ ! -f /tmp/serial.pid ] || kill "$(cat /tmp/serial.pid)" 2> /dev/null
+  umount /config /tmp
+  for dir in dev proc sys; do mount --move /$dir /root/$dir || umount -l /$dir; done
+  exec switch_root /root "$profile/init"
+}
+
+# Root for the person at the other end of the cable, without a password: whoever can
+# start this image can also write another one.
+rescue() {
+  log "RESCUE: $1"
+  udhcpd /etc/udhcpd.conf
+  mkdir -p /dev/pts
+  mount -t devpts devpts /dev/pts
+  telnetd -b "$USB_ADDRESS" -l /bin/sh
+  # For tools/jingpad: one line with a command, then its input.
+  tcpsvd -E "$USB_ADDRESS" 2323 /lib/jingpad/serve &
+  (while :; do setsid sh -c 'exec sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1'; sleep 1; done) &
+  echo $! > /tmp/serial.pid
+  # On a kernel without this device the time bomb stays a deadline.
+  [ ! -c /dev/watchdog0 ] || watchdog -t 10 -T 120 /dev/watchdog0
+  alone=0
+  while :; do
+    sleep 5
+    if [ -e /tmp/start ]; then
+      rm /tmp/start
+      system again
+      log "RESCUE: the system did not start"
+    fi
+    # Nobody there: go back to what the partition boot has.
+    if grep -qx configured /sys/class/udc/*/state 2> /dev/null; then alone=0; else alone=$((alone + 5)); fi
+    if [ $alone -ge "$RESCUE_SECONDS" ]; then
+      log "no computer for $RESCUE_SECONDS seconds: restart"
+      sync
+      reboot -f
+    fi
+  done
+}
+
+log "user space on $(uname -r)"
+usb &
+wait_for_partitions || log "no internal storage"
+clear_recovery_command
+protect
+wait
+if has jingpad.rescue; then
+  rescue "asked for on the command line"
+fi
+system once
+rescue "no system started"

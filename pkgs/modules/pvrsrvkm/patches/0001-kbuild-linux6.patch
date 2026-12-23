@@ -1,0 +1,84 @@
+Kbuild for Linux 6.x/7.x external modules.
+- Makefile.template: drop .SECONDARY (make refuses it with kbuild's
+  .NOTINTERMEDIATE); symlink rules match the relative source names kbuild
+  now uses; add EXTRA_CFLAGS to ccflags-y (kbuild stopped reading it).
+- Kbuild.mk: the relative -I paths were relative to the kernel tree; make
+  them relative to the DDK top.
+diff --git a/rogue/driver/build/linux/kbuild/Makefile.template b/rogue/driver/build/linux/kbuild/Makefile.template
+index 802f807..1e8b6d0 100644
+--- a/rogue/driver/build/linux/kbuild/Makefile.template
++++ b/rogue/driver/build/linux/kbuild/Makefile.template
+@@ -54,7 +54,9 @@
+ 
+ include $(OUT)/config_kernel.mk
+ 
+-.SECONDARY:
++# Linux 6.x kbuild sets .NOTINTERMEDIATE, which make refuses together with
++# .SECONDARY. The symlinked sources are explicit prerequisites, so neither
++# is needed.
+ 
+ define symlink-source-file
+ @if [ ! -e $(dir $@) ]; then mkdir -p $(dir $@); fi
+@@ -63,15 +65,25 @@ endef
+ 
+ bridge_base := $(BRIDGE_SOURCE_ROOT)
+ 
+-$(OUT)/$(TARGET_PRIMARY_ARCH)/kbuild/%.c: $(TOP)/%.c
++# Linux 6.x kbuild builds an external module from inside $(M) and names its
++# sources relative to it, so the symlink rules match relative names. A
++# pattern needs a slash in it to match a whole path.
++services/%.c: $(TOP)/services/%.c
+ 	$(symlink-source-file)
+ 
+-$(OUT)/$(TARGET_PRIMARY_ARCH)/kbuild/generated/%.c: $(bridge_base)/%.c
++kernel/%.c: $(TOP)/kernel/%.c
+ 	$(symlink-source-file)
+ 
+-$(OUT)/$(TARGET_PRIMARY_ARCH)/kbuild/external/%.c: $(abspath $(srctree))/%.c
++generated/%.c: $(bridge_base)/%.c
+ 	$(symlink-source-file)
+ 
++external/%.c: $(abspath $(srctree))/%.c
++	$(symlink-source-file)
++
++# Linux 5.x+ kbuild no longer reads EXTRA_CFLAGS; kbuild.mk passes the DDK
++# flags in it, so add them here.
++ccflags-y += $(EXTRA_CFLAGS)
++
+ ccflags-y += -D__linux__ -include $(OUT)/config_kernel.h \
+  -I$(OUT)/include \
+  -I$(TOP)/include \
+diff --git a/rogue/driver/services/server/env/linux/Kbuild.mk b/rogue/driver/services/server/env/linux/Kbuild.mk
+index 9223b84..a735e5a 100644
+--- a/rogue/driver/services/server/env/linux/Kbuild.mk
++++ b/rogue/driver/services/server/env/linux/Kbuild.mk
+@@ -301,17 +301,19 @@ $(PVRSRV_MODNAME)-y += \
+  services/server/devices/rgx/env/linux/km/rgxfwload.o
+ endif
+ 
++# These were relative to the kernel tree, where kbuild ran before Linux 6.x;
++# it now runs in $(M), so make them relative to the DDK top.
+ ccflags-y += \
+- -Iinclude \
+- -Iinclude/drm \
+- -Ihwdefs \
+- -Ihwdefs/km \
+- -Iservices/include \
+- -Iservices/include/shared \
+- -Iservices/server/include \
+- -Iservices/server/devices/rgx \
+- -Iservices/shared/include \
+- -Iservices/shared/devices/rgx
++ -I$(TOP)/include \
++ -I$(TOP)/include/drm \
++ -I$(TOP)/hwdefs \
++ -I$(TOP)/hwdefs/km \
++ -I$(TOP)/services/include \
++ -I$(TOP)/services/include/shared \
++ -I$(TOP)/services/server/include \
++ -I$(TOP)/services/server/devices/rgx \
++ -I$(TOP)/services/shared/include \
++ -I$(TOP)/services/shared/devices/rgx
+ 
+ # Bridge headers and source files
+ 

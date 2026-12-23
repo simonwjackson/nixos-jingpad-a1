@@ -1,0 +1,176 @@
+dma-buf: kmap callbacks and dma_buf_kmap() removed (5.6); vmap through
+iosys_map and the *_unlocked() calls (6.2).
+diff --git a/rogue/driver/services/server/env/linux/physmem_dmabuf.c b/rogue/driver/services/server/env/linux/physmem_dmabuf.c
+index cf3d7ac..c560a38 100644
+--- a/rogue/driver/services/server/env/linux/physmem_dmabuf.c
++++ b/rogue/driver/services/server/env/linux/physmem_dmabuf.c
+@@ -115,10 +115,12 @@ static void PVRDmaBufOpsRelease(struct dma_buf *psDmaBuf)
+ 	PMRUnrefPMR(psPMR);
+ }
+ 
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0))
+ static void *PVRDmaBufOpsKMap(struct dma_buf *psDmaBuf, unsigned long uiPageNum)
+ {
+ 	return ERR_PTR(-ENOSYS);
+ }
++#endif
+ 
+ static int PVRDmaBufOpsMMap(struct dma_buf *psDmaBuf, struct vm_area_struct *psVMA)
+ {
+@@ -131,7 +133,9 @@ static const struct dma_buf_ops sPVRDmaBufOps =
+ 	.map_dma_buf   = PVRDmaBufOpsMap,
+ 	.unmap_dma_buf = PVRDmaBufOpsUnmap,
+ 	.release       = PVRDmaBufOpsRelease,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
++	/* Linux 5.6 removed the per-page kmap callbacks. */
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0))
+ 	.map_atomic    = PVRDmaBufOpsKMap,
+ #endif
+@@ -145,6 +149,35 @@ static const struct dma_buf_ops sPVRDmaBufOps =
+ 
+ /* end of dma_buf_ops */
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++/*
++ * Linux 5.6 removed dma_buf_kmap(); Linux 6.2 made dma_buf_vmap() and
++ * dma_buf_map_attachment() require the reservation lock, with *_unlocked()
++ * variants for callers that do not hold it (this file never does).
++ * The kmap loops that zeroed or poisoned an imported buffer one page at a
++ * time become one vmap of the whole buffer.
++ */
++static int PVRDmaBufMemset(struct dma_buf *psDmaBuf, int iValue)
++{
++	struct iosys_map sMap;
++	int err = dma_buf_vmap_unlocked(psDmaBuf, &sMap);
++
++	if (err)
++		return err;
++	if (sMap.is_iomem)
++		memset_io(sMap.vaddr_iomem, iValue, psDmaBuf->size);
++	else
++		memset(sMap.vaddr, iValue, psDmaBuf->size);
++	dma_buf_vunmap_unlocked(psDmaBuf, &sMap);
++	return 0;
++}
++
++#define dma_buf_map_attachment(attach, dir) \
++	dma_buf_map_attachment_unlocked(attach, dir)
++#define dma_buf_unmap_attachment(attach, table, dir) \
++	dma_buf_unmap_attachment_unlocked(attach, table, dir)
++#endif
++
+ 
+ typedef struct _PMR_DMA_BUF_DATA_
+ {
+@@ -248,6 +281,19 @@ static PVRSRV_ERROR PMRFinalizeDmaBuf(PMR_IMPL_PRIVDATA pvPriv)
+ 			goto exit;
+ 		}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++		PVR_UNREFERENCED_PARAMETER(pvKernAddr);
++		PVR_UNREFERENCED_PARAMETER(i);
++		err = PVRDmaBufMemset(psDmaBuf, PVRSRV_POISON_ON_FREE_VALUE);
++		if (err)
++		{
++			PVR_DPF((PVR_DBG_ERROR,
++					 "%s: Failed to poison allocation before free (err=%d)",
++					 __func__, err));
++			PVR_ASSERT(IMG_FALSE);
++			goto exit_end_access;
++		}
++#else
+ 		for (i = 0; i < psDmaBuf->size / PAGE_SIZE; i++)
+ 		{
+ 			pvKernAddr = dma_buf_kmap(psDmaBuf, i);
+@@ -264,6 +310,7 @@ static PVRSRV_ERROR PMRFinalizeDmaBuf(PMR_IMPL_PRIVDATA pvPriv)
+ 
+ 			dma_buf_kunmap(psDmaBuf, i, pvKernAddr);
+ 		}
++#endif
+ 
+ exit_end_access:
+ 		do {
+@@ -372,12 +419,32 @@ PMRAcquireKernelMappingDataDmaBuf(PMR_IMPL_PRIVDATA pvPriv,
+ 		goto fail;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++	{
++		struct iosys_map sMap;
++
++		/* The DDK uses the address as normal memory; refuse I/O memory. */
++		if (dma_buf_vmap_unlocked(psDmaBuf, &sMap))
++		{
++			eError = PVRSRV_ERROR_PMR_NO_KERNEL_MAPPING;
++			goto fail_kmap;
++		}
++		if (sMap.is_iomem)
++		{
++			dma_buf_vunmap_unlocked(psDmaBuf, &sMap);
++			eError = PVRSRV_ERROR_PMR_NO_KERNEL_MAPPING;
++			goto fail_kmap;
++		}
++		pvKernAddr = sMap.vaddr;
++	}
++#else
+ 	pvKernAddr = dma_buf_vmap(psDmaBuf);
+ 	if (IS_ERR_OR_NULL(pvKernAddr))
+ 	{
+ 		eError = PVRSRV_ERROR_PMR_NO_KERNEL_MAPPING;
+ 		goto fail_kmap;
+ 	}
++#endif
+ 
+ 	*ppvKernelAddressOut = pvKernAddr + uiOffset;
+ 	*phHandleOut = pvKernAddr;
+@@ -402,7 +469,15 @@ static void PMRReleaseKernelMappingDataDmaBuf(PMR_IMPL_PRIVDATA pvPriv,
+ 	void *pvKernAddr = hHandle;
+ 	int err;
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++	{
++		struct iosys_map sMap = IOSYS_MAP_INIT_VADDR(pvKernAddr);
++
++		dma_buf_vunmap_unlocked(psDmaBuf, &sMap);
++	}
++#else
+ 	dma_buf_vunmap(psDmaBuf, pvKernAddr);
++#endif
+ 
+ 	do {
+ 		err = dma_buf_end_cpu_access(psDmaBuf, DMA_BIDIRECTIONAL);
+@@ -534,6 +609,24 @@ PhysmemCreateNewDmaBufBackedPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 			goto errFreePhysAddr;
+ 		}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
++		PVR_UNREFERENCED_PARAMETER(pvKernAddr);
++		PVR_UNREFERENCED_PARAMETER(i);
++		err = PVRDmaBufMemset(psDmaBuf, bZeroOnAlloc ?
++				      0 : PVRSRV_POISON_ON_ALLOC_VALUE);
++		if (err)
++		{
++			PVR_DPF((PVR_DBG_ERROR, "%s: Failed to map buffer for %s (err=%d)",
++					 __func__, bZeroOnAlloc ? "zeroing" : "poisoning", err));
++			eError = PVRSRV_ERROR_PMR_NO_KERNEL_MAPPING;
++
++			do {
++				err = dma_buf_end_cpu_access(psDmaBuf, DMA_TO_DEVICE);
++			} while (err == -EAGAIN || err == -EINTR);
++
++			goto errFreePhysAddr;
++		}
++#else
+ 		for (i = 0; i < psDmaBuf->size / PAGE_SIZE; i++)
+ 		{
+ 			pvKernAddr = dma_buf_kmap(psDmaBuf, i);
+@@ -563,6 +656,7 @@ PhysmemCreateNewDmaBufBackedPMR(PVRSRV_DEVICE_NODE *psDevNode,
+ 
+ 			dma_buf_kunmap(psDmaBuf, i, pvKernAddr);
+ 		}
++#endif
+ 
+ 		do {
+ 			err = dma_buf_end_cpu_access(psDmaBuf, DMA_TO_DEVICE);

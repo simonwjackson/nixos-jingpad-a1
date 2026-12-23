@@ -1,0 +1,8 @@
+#!/bin/busybox sh
+# One connection of tools/jingpad to the rescue: the first line is a command, the rest
+# is its input. The last line of the answer is "exit" and the code.
+export PATH=/bin
+# read takes one byte at a time from a socket, so the input behind the line stays.
+IFS= read -r line
+sh -c "$line" 2>&1
+printf '\nexit %s\n' $?

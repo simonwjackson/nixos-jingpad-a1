@@ -1,0 +1,92 @@
+# Used by init, by the program jingpad of the rescue, and by the tests.
+# shellcheck shell=sh
+USB_PRODUCT="JingPad A1"
+USB_ADDRESS=172.16.42.1
+# Locally administered, so no real card has them. Fixed, so the computer keeps one name
+# for the interface.
+USB_HOST_MAC=02:a1:00:00:00:01
+USB_DEVICE_MAC=02:a1:00:00:00:02
+RESCUE_SECONDS=900
+IMAGE=/data/jingpad/root.img
+MANIFEST=/data/jingpad/root.extents
+MAP=jingpad-root
+
+log() { echo "<4>jingpad-init: $*" > /dev/kmsg; }
+
+# partition NAME: its device. Fails when there is none or more than one.
+partition() {
+  # shellcheck disable=SC2046 # one word for each file
+  set -- "$1" $(grep -lx "PARTNAME=$1" /sys/class/block/sd*/uevent 2> /dev/null)
+  [ $# = 2 ] || return 1
+  echo "/dev/$(basename "${2%/uevent}")"
+}
+
+wait_for_partitions() {
+  for _ in $(seq 200); do
+    ! partition userdata > /dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# The root is a file on Android's f2fs. Linux never writes through that filesystem here:
+# it reads where the file lies, and then writes those blocks (docs/storage.md).
+open_userdata() {
+  userdata=$(partition userdata) || { log "no partition userdata"; return 1; }
+  loop=$(losetup -f) && losetup -r "$loop" "$userdata" || return 1
+  # The device is read-only, so not even an error record can be written.
+  mount -t f2fs -o ro,norecovery "$loop" /data || { losetup -d "$loop"; log "cannot read userdata"; return 1; }
+}
+close_userdata() {
+  umount /data
+  losetup -d "$loop"
+}
+
+# map_root ro|rw: /dev/dm-N for the blocks of the file, in $dm.
+map_root() {
+  open_userdata || return 1
+  if [ ! -f $IMAGE ] || [ ! -f $MANIFEST ]; then
+    log "there is no $IMAGE on userdata"
+    close_userdata
+    return 1
+  fi
+  if [ "$1" = rw ]; then blockdev --setrw "$userdata"; fi
+  if ! dm=$(jingpad-extents map $MAP "$userdata" $IMAGE $MANIFEST 2> /tmp/map-error); then
+    log "will not use the root file: $(cat /tmp/map-error)"
+    close_userdata
+    return 1
+  fi
+  close_userdata
+  for _ in $(seq 50); do [ ! -b "$dm" ] || break; sleep 0.1; done
+  if [ "$1" = ro ]; then blockdev --setro "$dm"; fi
+}
+unmap_root() { jingpad-extents unmap $MAP; }
+
+open_root() {
+  map_root "$1" || return 1
+  if [ "$1" = rw ]; then
+    e2fsck -p "$dm" > /tmp/e2fsck 2>&1
+    # 1 = repaired.
+    [ $? -le 1 ] || { log "e2fsck: $(tail -n 3 /tmp/e2fsck | tr '\n' ' ')"; unmap_root; return 1; }
+  fi
+  mount -t ext4 -o "$1,nodiscard,errors=remount-ro" "$dm" /root || { log "cannot mount the root"; unmap_root; return 1; }
+}
+close_root() {
+  sync
+  umount /root
+  unmap_root
+}
+
+# The system profile of the root at /root. Its links are absolute inside that root.
+resolve_profile() {
+  system=/nix/var/nix/profiles/system
+  while [ -L "/root$system" ]; do
+    link=$(readlink "/root$system")
+    case "$link" in
+      /*) system=$link ;;
+      *) system=${system%/*}/$link ;;
+    esac
+  done
+  [ -x "/root$system/init" ] || return 1
+  echo "$system"
+}

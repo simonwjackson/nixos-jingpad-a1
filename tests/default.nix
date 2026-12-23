@@ -248,6 +248,7 @@ in
         tools
         ;
       example = systems.onPerpetua;
+      # The names of the arguments are the ones of the first kernel.
       mainline = parts.perpetua;
     };
   };

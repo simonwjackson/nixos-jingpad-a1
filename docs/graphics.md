@@ -4,10 +4,11 @@ How a normal Linux compositor draws with the PowerVR GPU of the JingPad A1 and
 shows the picture on its panel. The compositor here is
 [Denial](https://github.com/denialwm/denial).
 
-**State: this has not run on the tablet yet.** Each part ran as near to the
-tablet as we could get without one ("What is proven"). sway has drawn with the
-same GPU libraries into the same display memory on this tablet, with patches to
-wlroots and another build of libhybris.
+**State: it ran on the tablet, once, on the vendor's 4.14 kernel** (2026-12-23, 190
+seconds, no GPU fault). A person watched: the picture was clean, the colours were
+right, touch worked, and swiping was slow. The fix for that has not been on the tablet
+yet ("Frame rate"). On the mainline kernel Denial has not been tried; sway has drawn
+there with the same GPU libraries.
 
 ## The problem
 
@@ -38,8 +39,8 @@ it is made for Android's C library (bionic).
 3. libhybris loads the vendor's Android libraries into a normal Linux program.
    GLVND picks it as the EGL vendor.
 
-Denial's EGL and KMS code stays as it is. One small patch changes how it reacts
-to a full display memory ("Display memory").
+Denial's EGL and KMS code stays as it is. Two small patches are for a small display
+memory ("Display memory", "Frame rate").
 
 | Package (`pkgs/gpu/`) | What it is |
 |---|---|
@@ -50,7 +51,7 @@ to a full display memory ("Display memory").
 | `files` | `jingpad-gpu-files`: takes the vendor's 31 GPU libraries out of the tablet's own storage |
 | `run` | `jingpad-gpu-run`: starts a program with the environment for all this |
 | `path-check` | `gpu-path-check`: walks the path step by step without taking the screen |
-| `deniald`, `denial` | Denial 0.7.7: upstream's release, with its compositor built from source with `denial/two-scanout-buffers.patch`. The patch applies to 0.7.5 too |
+| `deniald`, `denial` | Denial 0.7.7: upstream's release, with its compositor built from source with the two patches in `denial/`. They apply to 0.7.5 too |
 | `trial` | `jingpad-denial-trial`: Denial in place of the session on tty1, and back by itself |
 
 ## Use
@@ -143,14 +144,54 @@ The display takes buffers only from one region of its own. A full-screen buffer 
 
 Without the patch, Denial stops at the third buffer, or, when it had a picture
 before, tries again every 250 ms for ever. With the patch it takes two when there is
-no room for a third, and three again the next time. The cost: with two buffers Denial
-cannot start a frame while the one before is still waiting, so fast motion can lose
-frames.
+no room for a third, and three again the next time.
 
 Do not set `DENIAL_RENDER_AHEAD=1`: it asks for four buffers.
 
 A region of 96 MiB in the mainline device tree would make the patch unnecessary there.
 That is not tried, and the display driver checks the addresses, so it must change too.
+
+## Frame rate
+
+On the tablet Denial showed a frame every 40.3 ms while the shell moved: every second
+refresh of the 49.57 Hz panel. The cause is the pool of two buffers.
+
+One buffer is on the screen and the other waits for its flip. Denial's clock ticks in
+that time, finds no buffer, and the frame waits for the next tick. That is too late for
+the next refresh in three cases of four. `draw-when-the-flip-returns-a-buffer.patch`
+starts the frame when the flip gives the buffer back.
+
+Frames per second while a finger moves the shell, in a virtual machine whose display
+has the vendor driver's traits (`tests/gpu/pacing.nix`):
+
+| Display | Denial | Frames per second |
+|---|---|---|
+| Two buffers, flips without a time | without the patch | 26.9 |
+| The same | with it | 43.1 |
+| Three buffers, flips without a time | without | 47.7 |
+| Two buffers, mainline's flips | without | 35.9 |
+| The same | with | 45.8 |
+| Three buffers, mainline's flips | without | 45.6 |
+
+| Suspect | Verdict |
+|---|---|
+| Two buffers | **The cause.** Verified in the virtual machine: it has the tablet's numbers (40.3 ms, 31 of 60 ticks without a buffer), and a third buffer or the patch ends it |
+| No time in the flip events (`physical_presentations=0`) | Not the cause: three buffers without a time reach 47.7. It makes two buffers worse, because Denial's clock then runs at the mode's 60 Hz and not at the panel's 49.57 |
+| Realtime priorities refused | Not the cause: they are refused in the virtual machine too, in every row |
+| CPU clocks | Not the cause of the 40 ms: a fast computer has them too. They can matter for the next point |
+
+**Not solved: single frames that take 40 to 216 ms.** Flutter's drawing thread needs
+them, mostly when the whole screen changes, and that is a jerk with any number of
+buffers. The shell's glass is the first suspect, not proven.
+`jingpad-denial-trial start --swipe --no-glass` measures without it.
+
+On mainline three buffers fit, so the patch matters there only after a switch of the
+virtual terminal. The GPU runs at its lowest clock there and the CPU has no frequency
+scaling, so long frames can be more frequent. Not tried.
+
+A third buffer on 4.14 is possible in theory: `drm_kms_helper.fbdev_emulation=0` on the
+kernel's command line gives the console's buffer back, and the panel then has no text
+console. Not tried.
 
 ## Programs
 
@@ -186,7 +227,9 @@ without fences. So it cannot work on the vendor's kernel.
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
 | With 64 MiB, the picture comes back after another virtual terminal, and the pool goes 3, 2, 3 | the same with a limit on the display's memory | `vm-small-memory` |
 | Denial starts and goes on with room for two buffers, and without the system calls that the vendor's kernel does not have. A program moves on the screen and the two buffers take turns | the same, with a filter that gives `ENOSYS` | `vm-vendor-kernel` |
-| `jingpad-denial-trial` brings sway back when Denial's time is over, and when `gpu-path-check` crashes, when Denial ends, hangs or shows no frame, or when the trial is stopped or killed | the same | `trial` |
+| **On the tablet, 4.14:** `gpu-path-check` passes all 14 steps, 3.19 ms for a full frame. Denial 0.7.5 shows its first frame within 7 s and runs for 190 s without a GPU fault. Touch works. sway comes back | a trial with a person watching, once | `trial` |
+| The patch for the frame rate | "Frame rate" | `pacing-vendor-kernel`, `pacing-mainline` |
+| `jingpad-denial-trial` brings sway back when Denial's time is over, and when `gpu-path-check` crashes, when Denial ends, hangs or shows no frame, or when the trial is stopped or killed. After a crash of the kernel the logs are on the disk | a virtual machine with the vendor display's traits and systemd 262 | `trial` |
 | The same trial with arm64 programs: Denial 0.7.5 with our patch, from its first frame to the return of sway | an emulated arm64 machine, once; the first frame took 298 s there | by hand |
 | `gpu-path-check` passes from the first step to the last | the virtual machines | all of them |
 | All 31 vendor libraries load through our libhybris, with nothing else of Android there | an arm64 computer | `tests/gpu/vendor-libraries.nix` |
@@ -197,12 +240,10 @@ without fences. So it cannot work on the vendor's kernel.
 
 Not proven, because it needs the tablet:
 
-- one frame of the PowerVR through this libhybris and these GBM backends
-- the frame time
+- the frame rate with the patch
+- Denial on the mainline kernel
 - the import of the buffers of client programs into the GPU
-- how long it runs without a fault
-- that the 4.14 display driver takes what Denial asks for. From its source: it names no
-  layout for its planes, and Denial then asks for a linear one, which the driver takes
+- more than 190 seconds
 
 In the virtual machine, `--software` took 39 ms for a frame of the shell, the slowest 50
 ms (5 frames, 4 processors of a computer). The tablet will be slower.
@@ -214,15 +255,17 @@ tty1:
 
 ```sh
 jingpad-denial-trial start --for 180
+jingpad-denial-trial start --for 60 --swipe   # measure the frame rate, nobody has to touch
 ```
 
 1. It opens the GPU, and stops here when a device is missing. The session goes on.
-2. It keeps the tablet from going to sleep, and ends the session on tty1.
+2. It keeps the tablet from going to sleep, hides the sound devices, and ends the session
+   on tty1.
 3. It runs `gpu-path-check`: this GPU, these libraries and the display's memory, without
-   a compositor. **This is the most useful minute.** When a step fails, the trial ends.
+   a compositor. As root: 4.14 lets only the display's master or root export a buffer. **This is the most useful minute.** When a step fails, the trial ends.
 4. It starts Denial on tty1 with settings of its own: no lock, no dark screen, portrait.
-5. It looks for the first frame (60 s), takes a picture of the screen, and asks Denial
-   every 5 s whether it is there.
+5. It looks for the first frame (60 s), takes a picture of the screen, writes the logs to
+   the disk, and asks Denial every 5 s whether it is there.
 6. It ends Denial and starts `getty@tty1` again. That also happens when Denial ends or
    hangs, when the SSH connection is gone, and when the script itself is killed.
 
@@ -236,7 +279,8 @@ The logs are in `/var/log/jingpad-denial-trial/last`:
 |---|---|
 | `result` | one line, `PASS` or `FAIL` and why |
 | `path-check.log` | the step that failed, and in the last line the time of a full frame |
-| `denial.log` | the lines below |
+| `trial.log` | the steps, and at the end the frames per second |
+| `denial.log`, after a crash `denial-first.log` | the lines below |
 | `first.png`, `end.png` | the screen, from Denial itself |
 | `before.txt`, `free.txt`, `first.txt`, `end.txt`, `after.txt` | what the kernel says about the display, its memory and the GPU. `HWR Event Count` must stay 0 |
 | `kernel.log` | faults of the GPU or the display |
@@ -288,6 +332,36 @@ shell. Expect some frames per second.
 sway needs patches to wlroots for this GPU, which are not here. Without them it works on
 the processor: `WLR_RENDERER=pixman WLR_DRM_DEVICES=/dev/dri/cardN sway`, where `cardN` is
 the card in `jingpad-gpu-run --print`.
+
+## Sound on the vendor's kernel
+
+**Do not let a sound server run on 4.14.** Denial asks for PulseAudio, PipeWire starts,
+and WirePlumber opens every stream of the card to see what it can do. The vendor's
+driver answers one of them (`FE_DAI_ID_FM_CAPTURE_AP`) with a bus error, and the kernel
+panics. That happened in the third trial, 20 s after the first frame. Every program that
+may open the device can do it.
+
+The trial hides `/dev/snd`. For a session that stays, take the streams away from
+everybody but root, in the system's configuration:
+
+```nix
+services.udev.packages = [
+  (pkgs.writeTextDir "lib/udev/rules.d/72-no-sound.rules" ''
+    SUBSYSTEM=="sound", KERNEL=="pcm*", TAG-="uaccess", GROUP="root", MODE="0600"
+  '')
+];
+```
+
+| Way | Protects against | Cost |
+|---|---|---|
+| **This rule** | every program of the user | no sound. It must be in a file before number 73, so `services.udev.extraRules` is too late |
+| A WirePlumber rule that turns the card off | WirePlumber only | no sound, and any other program can still open that stream |
+| `services.pipewire.enable = false` | sound servers only | the same |
+
+The rule is tested in a virtual machine with another sound card, not on the tablet.
+Which streams are safe is not known: the panic came at the first bad one. The real fix is
+in the vendor's kernel: leave that stream out of the card. The mainline kernel here has
+none of this, because its sound card is another driver and off by default.
 
 ## Licences
 

@@ -121,6 +121,12 @@ pkgs.testers.runNixOSTest {
         fi
       '';
       environment.systemPackages = [ trial ];
+      # The lasting answer to the sound devices of the vendor's kernel (docs/graphics.md).
+      services.udev.packages = [
+        (pkgs.writeTextDir "lib/udev/rules.d/72-no-sound.rules" ''
+          SUBSYSTEM=="sound", KERNEL=="pcm*", TAG-="uaccess", GROUP="root", MODE="0600"
+        '')
+      ];
       systemd.services.master = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
@@ -159,6 +165,11 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("pgrep -x sway", timeout=60)
 
     machine.succeed("systemctl --version | grep 'systemd 262'", "test -e /dev/snd/controlC0")
+
+    with subtest("the user of the session opens the sound card and none of its streams"):
+        user = "setpriv --reuid=tablet --regid=users --init-groups"
+        machine.succeed(f"{user} test -r /dev/snd/controlC0", "test -c /dev/snd/pcmC0D0p")
+        machine.fail(f"{user} test -r /dev/snd/pcmC0D0p", f"{user} test -r /dev/snd/pcmC0D0c")
 
     with subtest("Denial runs until the time is over"):
         suspend = "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Suspend b false"

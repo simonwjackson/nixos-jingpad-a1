@@ -193,6 +193,8 @@ in
     gpu-small-memory = gpuTests.vm-small-memory;
     gpu-vendor-kernel = gpuTests.vm-vendor-kernel;
     gpu-trial = gpuTests.trial;
+    gpu-pacing-vendor-kernel = gpuTests.pacing-vendor-kernel;
+    gpu-pacing-mainline = gpuTests.pacing-mainline;
   };
 
   tablet = {

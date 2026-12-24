@@ -5,9 +5,11 @@ Its version here is 7.3.7, one minor release after the 7.3.6 of the other kernel
 this repository. `pkgs/kernel/perpetua` adds the JingPad A1 to it.
 
 > [!CAUTION]
-> linux-perpetua has run on one tablet, on 2026-12-24: by a hand-over from the vendor's
-> kernel, for some minutes at a time, with nobody watching and the panel dark. The bootloader
-> has not started it. Everything below that says "checked" was checked without a tablet.
+> linux-perpetua has run on one tablet, on 2026-12-24, with nobody watching and the panel dark:
+> after a hand-over from the vendor's kernel for up to one hour, and once after a start by the
+> bootloader, for 30 minutes and [without Wi-Fi](#the-first-start-by-the-bootloader). **Do not
+> write it to the partition `boot` yet.** Everything below that says "checked" was checked
+> without a tablet.
 
 ## Can it work?
 
@@ -19,7 +21,7 @@ Yes. The work on 7.3.6 moves over almost unchanged.
 | What Perpetua's own Unisoc work covers | The UMS9230 of the DOOGEE T20 Mini: its clocks, resets and USB. The UD710 shares none of those blocks |
 | What of it touches the JingPad | `drivers/clk/sprd/common.c` now asks for a clock called "enable" and stores its own data in every clock device. The JingPad's clock nodes name no such clock, and its GPU clock driver stores its data afterwards, so both work |
 | What the JingPad would break for others | Patch 0020 turns `drivers/gpu/drm/sprd` from the SC9863A into the UD710. No device in Perpetua uses the SC9863A. For upstream the driver needs both |
-| Shared code that differs from 7.3.6 | See [the risks](#what-is-not-proven) |
+| Shared code that differs from 7.3.6 | See [the risks](#the-risks) |
 | What cannot go in | `pvrsrvkm`, the PowerVR driver, is a vendor stack, which Perpetua refuses. It stays a module outside the tree, as does `jingpad_wcn` for Wi-Fi and Bluetooth |
 
 ## What is here
@@ -132,12 +134,45 @@ that they start and give up in the same way.
 
 ## What is not proven
 
-**What ran on the tablet** (2026-12-24, two runs after a hand-over): the root for writing,
+**What ran on the tablet after a hand-over** (2026-12-24, the first two runs): the root for writing,
 the PMIC watchdog, the display timing at 49.58 Hz with the panel dark, Wi-Fi with an address,
 Bluetooth, the touchscreen's inputs, the buttons, the sensors after the hand-over, the GPU, and
 [Denial](graphics.md#on-mainline) for 102 seconds. The restarts at the end went back to the
 vendor's system. The image of this repository has the same kernel and the same two modules, byte
 for byte.
+
+A later run after a hand-over was about one hour of Denial as the session: no fault of the GPU,
+Wi-Fi connected to the end, up to 35 °C in the battery.
+
+### The first start by the bootloader
+
+On 2026-12-24, from the partition `recovery`, in a restart and not from power off. It started
+at the first try. Nobody could log in, so this comes from its journal:
+
+| Part | Result |
+| --- | --- |
+| The root, for writing | ran. SSH listened 8 seconds after the start of the kernel |
+| The panel | the driver started it, and Denial set its mode, 1512x2072 at 49.57 Hz. It stayed dark, because the limit of the brightness is 0. Nobody has seen a picture |
+| The GPU and Denial | the session started after 12 seconds and ran to the end |
+| The way back | after 30 minutes the trial restarted the tablet, and the bootloader started the vendor's system from `boot` |
+| Wi-Fi and Bluetooth | **did not come up.** "the chip is not on the PCIe bus" |
+| The battery | read "discharging" with the cable in. 99 % after 4 minutes, and nothing lower was recorded until the end |
+
+**Why there was no Wi-Fi, most likely.** Our PCIe driver takes the supply `dcdc-gen1` at 1.35 V
+only. The bootloader's code sets 1.30 V. The vendor's kernel raises it, and that survives a
+kexec, where we have read 1.35 V. In the virtual tablet, 1.30 V makes the driver refuse, and
+1.35 V lets it go on. Nobody has read the value on the tablet after such a start, because the
+kernel had already lost its first messages. A repair passed in the virtual tablet. **It has not been
+tried on the tablet, and it is not in this version.**
+
+**The battery.** After a hand-over it goes down too: from 100 to 92 % in one hour, with the cable
+in and the charger's `online` at 1. Nothing here controls the charging
+([hardware](hardware.md#charging)).
+
+So keep this kernel out of `boot`. From there it would start each time, with no Wi-Fi, and
+maybe with a battery that empties, and the system in `boot` that is the way back would be gone.
+
+### The risks
 
 The rest is not proven. In the order of the risk:
 
@@ -160,7 +195,8 @@ Each step runs under the time bomb, and the next one only after the one before.
 2. **The same with the restart left out**, so the watchdog has to end it.
 3. **The rescue from U-Boot, with a person there** and the partition `recovery` backed up:
    `nix build .#rescue-image-perpetua`, with the tablet still able to start `boot`.
-4. **The system from U-Boot**, and only then the brightness limit.
+4. **The system from U-Boot**, and only then the brightness limit. Done once, with
+   the limit still at 0 and without Wi-Fi. It has to pass again, with Wi-Fi.
 5. The second way (`make-image.sh`) when the first one works.
 
 A step has failed when the tablet comes back without an answer. Its log is in

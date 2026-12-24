@@ -27,9 +27,12 @@ change, and Android can stay on the tablet.
 >   minutes. In those runs the vendor's kernel started first and then handed over to this one.
 > - The tablet's bootloader has started this kernel **once**, in a restart and not from
 >   power off. SSH came up over the USB cable. The screen did not start.
+> - It has started the second kernel, linux-perpetua, **once** too: the display, the GPU and
+>   Denial ran, Wi-Fi and Bluetooth did not. Do not write that image to the partition `boot` yet
+>   ([why](docs/perpetua.md#the-first-start-by-the-bootloader)).
 > - **Nobody has seen a picture** of a mainline kernel. Every test ran with the backlight off.
-> - The images that this repository builds have not run on a tablet. The programs that
->   install NixOS have not either.
+> - Of the images that this repository builds, only one with linux-perpetua has run on a
+>   tablet. The programs that install NixOS have not.
 
 > [!WARNING]
 > - Unlocking the bootloader erases all data of Android.
@@ -67,6 +70,9 @@ that a person used it. [docs/hardware.md](docs/hardware.md) has the numbers.
 | 👀 Somebody has used it, on the vendor's 4.14 kernel only | GPU and touchscreen: [Denial](https://github.com/denialwm/denial) through this repository's packages, for three minutes. The picture was clean and the colours were right, and swiping was slow. Without the shell's glass effect and with a small patch to Denial it now moves at 48.9 pictures per second, measured with nobody watching ([graphics](docs/graphics.md#frame-rate)) |
 | 🧪 The same, and it cannot work without the vendor's kernel yet | Accelerometer, light and proximity sensors, turning the picture |
 | 🔬 In a test kernel of its own | Microphones and silent playback, USB host mode, microSD, test levels of sleep |
+| 🧪 With linux-perpetua after a start by the bootloader, once, for 30 minutes | Writable root, the panel (dark), GPU, [Denial](docs/graphics.md) as the session, and the way back to the vendor's system by itself |
+| ❌ In that same start | Wi-Fi and Bluetooth did not come up. The battery read "discharging" with the cable in ([perpetua](docs/perpetua.md#the-first-start-by-the-bootloader)) |
+| 🧪 With linux-perpetua after a handover | One hour of Denial with Wi-Fi, without a fault of the GPU. The battery went down from 100 to 92 % with the cable in |
 | ❌ Not supported | On the mainline kernel, a picture that somebody has seen. Sound that somebody has heard, control of the charging |
 | ❌ | Sleep, CPU frequency scaling, cameras, modem, GPS, fingerprint reader |
 

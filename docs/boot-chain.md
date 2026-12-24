@@ -21,6 +21,7 @@ tablet.
 | ✅ It ignores the command line in the image | The command line is in the device tree, `/chosen/bootargs`. U-Boot adds about 950 bytes |
 | ✅ It puts the overlay from the partition `dtbo` over the device tree | Our device trees have the eight names that the overlay asks for. Without one of them U-Boot destroys the device tree and starts the kernel all the same, which then hangs before the time bomb |
 | A command `boot-recovery` in the partition `misc` makes every start a recovery start, and no key changes that | `/init` removes it, as Android's recovery does |
+| Its code sets the supply `dcdc-gen1` to 1.30 V. The vendor's kernel raises it to 1.35 V | Our PCIe driver takes 1.35 V only. That is the likely reason why the start of linux-perpetua had [no Wi-Fi and no Bluetooth](perpetua.md#the-first-start-by-the-bootloader) |
 | `fastboot boot` does not start the image that it gets | An image must be written before it can start |
 | ✅ Android's `fastboot` program hangs with it | `tools/jingpad/fastboot.py` sends the few commands itself |
 
@@ -77,8 +78,11 @@ After such a reset the bootloader starts the partition `boot`. While that has An
 kernel that hangs costs you two minutes and not the tablet.
 
 The bomb was seen to reset the tablet, and systemd was seen to feed it, both after a
-handover from the vendor's kernel. In the one start from U-Boot the kernel armed it, and
-nothing had to go wrong.
+handover from the vendor's kernel. In the one start of 7.3.6 from U-Boot the kernel armed it, and
+nothing had to go wrong. linux-perpetua has started from U-Boot once too, on 2026-12-24. It
+ran for 30 minutes, and then the trial restarted the tablet into the system in `boot`. Nobody
+could reach it in that time, because Wi-Fi was missing. The start guard did not end it: it
+only asks whether the SSH server runs, not whether there is a network.
 
 Two more nets are for a system that runs and that nobody can reach, because systemd feeds
 the watchdog then too:

@@ -25,9 +25,46 @@ let
     export DENIAL_NO_VULKAN=1 DENIAL_PLANES=off
     case "$*" in
       *denial-session*) if [ -e /run/no-denial ]; then exec sleep 1000; fi ;;
-      *gpu-path-check*) if [ -e /run/crash ]; then kill -SEGV $$; fi ;;
+      *gpu-path-check*)
+        # Somebody else is the display's master for as long as the check runs.
+        until [ -e /run/master/has-it ]; do sleep 0.1; done
+        ${tools.old-kernel}/bin/old-kernel "$@"
+        status=$?
+        touch /run/master/enough
+        while [ -e /run/master/has-it ]; do sleep 0.1; done
+        if [ -e /run/crash ]; then kill -SEGV $$; fi
+        exit $status
+        ;;
     esac
     exec ${tools.old-kernel}/bin/old-kernel "$@"
+  '';
+  # Becomes the display's master when the session on tty1 has ended, as a session that comes
+  # back too early would, and gives it back.
+  master = pkgs.writers.writePython3 "master" { } ''
+    import fcntl
+    import os
+    import time
+
+    SET_MASTER, DROP_MASTER = 0x641E, 0x641F
+    card = os.open("/dev/dri/display", os.O_RDWR)
+    try:
+        fcntl.ioctl(card, DROP_MASTER, 0)  # the first one to open it is the master
+    except OSError:
+        pass
+    while True:
+        time.sleep(0.01)
+        if os.path.exists("/run/master/wanted"):
+            try:
+                fcntl.ioctl(card, SET_MASTER, 0)
+            except OSError:
+                continue
+            os.remove("/run/master/wanted")
+            open("/run/master/has-it", "w").close()
+            while not os.path.exists("/run/master/enough"):
+                time.sleep(0.05)
+            fcntl.ioctl(card, DROP_MASTER, 0)
+            os.remove("/run/master/enough")
+            os.remove("/run/master/has-it")
   '';
   # In place of a timer in the hardware.
   reset = pkgs.writeShellScript "reset" ''echo "$*" >> /tmp/reset.log'';
@@ -84,6 +121,14 @@ pkgs.testers.runNixOSTest {
         fi
       '';
       environment.systemPackages = [ trial ];
+      systemd.services.master = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          ExecStart = master;
+          RuntimeDirectory = "master";
+          RuntimeDirectoryMode = "0777";
+        };
+      };
     };
   testScript = ''
     def sway_is_back():
@@ -95,6 +140,7 @@ pkgs.testers.runNixOSTest {
 
     def trial(result, options="", meanwhile=None):
         """Run one trial to its end and look at how it ended."""
+        machine.succeed("touch /run/master/wanted")
         machine.succeed(f"TRIAL_RESET=${reset} jingpad-denial-trial start {options} > /tmp/start.log 2>&1 &")
         if meanwhile:
             machine.wait_until_succeeds("grep -q 'first frame' /var/log/jingpad-denial-trial/last/trial.log", timeout=90)
@@ -142,6 +188,7 @@ pkgs.testers.runNixOSTest {
         trial("FAIL", meanwhile="systemctl kill --kill-whom=main -s KILL jingpad-denial-trial")
 
     with subtest("the kernel ends"):
+        machine.succeed("touch /run/master/wanted")
         machine.succeed("TRIAL_RESET=${reset} jingpad-denial-trial start > /tmp/start.log 2>&1 &")
         machine.wait_until_succeeds("grep -q 'picture: ' /var/log/jingpad-denial-trial/last/trial.log", timeout=90)
         machine.sleep(3)

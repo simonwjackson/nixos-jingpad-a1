@@ -1,0 +1,180 @@
+Subject: [PATCH] frame scheduler: draw as soon as the flip returns the
+ only free buffer
+
+With two buffers, one is on the screen and the other waits for its flip.
+A tick in that time finds no buffer to draw into, and the frame then waited
+for the tick after the flip. That is late for the next refresh in most
+cases, so an animation ran at half the panel's rate: 25 frames per second on
+the JingPad A1, on a panel of 49.6 Hz, with frames of 12 ms.
+
+Bring that tick forward to the flip. Pools of three do not change: their
+tick has a buffer already.
+---
+ .../bin/deniald/flutter_event_loop/frames.rs  |  8 ++
+ compositor/src/bin/deniald/frame_scheduler.rs | 89 +++++++++++++++++++
+ 2 files changed, 97 insertions(+)
+
+diff --git a/compositor/src/bin/deniald/flutter_event_loop/frames.rs b/compositor/src/bin/deniald/flutter_event_loop/frames.rs
+index 7607362..6da0436 100644
+--- a/compositor/src/bin/deniald/flutter_event_loop/frames.rs
++++ b/compositor/src/bin/deniald/flutter_event_loop/frames.rs
+@@ -544,6 +544,14 @@ impl Session<'_, '_> {
+                 frame_scheduler.observe_presentation_budget(presented.id, budget);
+             }
+         }
++        for presented in scheduler.presented_outputs() {
++            if pools
++                .for_output(presented.id)
++                .is_some_and(|pool| pool.buffers.len() == crate::kms_state::MIN_SCANOUT_BUFFERS)
++            {
++                frame_scheduler.sole_buffer_returned(presented.id, Instant::now());
++            }
++        }
+         if output_configuration.cover.monitor_covers {
+             for presented in scheduler.presented_outputs() {
+                 let Some(scanout) = scanouts
+diff --git a/compositor/src/bin/deniald/frame_scheduler.rs b/compositor/src/bin/deniald/frame_scheduler.rs
+index dff3906..e12a442 100644
+--- a/compositor/src/bin/deniald/frame_scheduler.rs
++++ b/compositor/src/bin/deniald/frame_scheduler.rs
+@@ -225,6 +225,8 @@ pub(super) struct FrameScheduler {
+     onset: Option<ShellOnset>,
+     onsets_traced: u32,
+     ticks_idle: bool,
++    /// Outputs whose last tick found no buffer to draw into.
++    starved_outputs: BTreeSet<OutputId>,
+     audit: Option<FrameSchedulerAudit>,
+ }
+ 
+@@ -449,6 +451,7 @@ impl FrameScheduler {
+             onset: None,
+             onsets_traced: 0,
+             ticks_idle: false,
++            starved_outputs: BTreeSet::new(),
+             audit: super::render_audit_enabled().then(FrameSchedulerAudit::new),
+         }
+     }
+@@ -790,6 +793,16 @@ impl FrameScheduler {
+         }
+     }
+ 
++    /// A flip gave `output` a buffer back, and its pool has no other one to draw
++    /// into. With two buffers that is so after every flip: the tick before it
++    /// found none, and waiting for the tick after it costs most frames a whole
++    /// refresh. So the tick comes now.
++    pub(super) fn sole_buffer_returned(&mut self, output: OutputId, now: Instant) {
++        if self.starved_outputs.remove(&output) && self.wants_ticks() {
++            self.outputs.tick_at(output, now);
++        }
++    }
++
+     /// Starts tracing when Dart asks for a frame after resting.
+     fn begin_onset(&mut self, now: Instant) {
+         let rest = self
+@@ -889,6 +902,11 @@ impl FrameScheduler {
+                     .map(|tick| tick.output)
+                     .filter(|output| {
+                         let (scheduler, target) = output_available(*output);
++                        if target {
++                            self.starved_outputs.remove(output);
++                        } else {
++                            self.starved_outputs.insert(*output);
++                        }
+                         if let Some(audit) = self.audit.as_mut() {
+                             audit.scheduler_unavailable_ticks += u64::from(!scheduler);
+                             audit.target_unavailable_ticks += u64::from(!target);
+@@ -1151,6 +1169,16 @@ impl OutputTimelines {
+         }
+     }
+ 
++    fn tick_at(&mut self, output: OutputId, now: Instant) {
++        if let Some(timeline) = self
++            .timelines
++            .iter_mut()
++            .find(|timeline| timeline.source.output == output)
++        {
++            timeline.tick_at(now);
++        }
++    }
++
+     fn ticks(&self) -> &[FrameTick] {
+         &self.ticks
+     }
+@@ -1502,6 +1530,15 @@ impl OutputTimeline {
+         }
+     }
+ 
++    /// Brings the next tick forward to `now`.
++    fn tick_at(&mut self, now: Instant) {
++        if now < self.wakeup_at() {
++            self.phase.reset(self.effective_interval);
++            self.pending_phase_adjustment_nanos = 0;
++            self.next_tick = now;
++        }
++    }
++
+     fn take_tick(&mut self, now: Instant) -> Option<FrameTick> {
+         let wakeup = self.wakeup_at();
+         if now < wakeup {
+@@ -2103,6 +2140,58 @@ mod tests {
+         assert_eq!(tick.sequence, first_sequence + 63);
+     }
+ 
++    #[test]
++    fn a_tick_without_a_buffer_comes_again_when_the_flip_returns_one() {
++        let now = Instant::now();
++        let output = OutputId(7);
++        let interval = Duration::from_millis(16);
++        let mut scheduler = idle_scheduler(now, output, interval);
++        scheduler.mark_output_dirty(output);
++
++        // One buffer is on the screen and the other waits for its flip.
++        let edge = now + interval;
++        assert_eq!(
++            scheduler.step_with_output_readiness(edge, PendingFrame::default(), |_| (true, false)),
++            FrameAction::Skip
++        );
++        let flip = edge + Duration::from_millis(4);
++        assert!(!scheduler.output_tick_due(flip));
++        scheduler.sole_buffer_returned(output, flip);
++        assert!(scheduler.output_tick_due(flip));
++        assert_eq!(
++            scheduler.step_with_output_readiness(flip, PendingFrame::default(), |_| (true, true)),
++            FrameAction::Render {
++                flutter_output: None
++            }
++        );
++        let tick = scheduler.render_requests()[0].tick;
++        assert_eq!(tick.render_deadline, flip);
++        assert_eq!(tick.presentation_target, flip + interval);
++        assert_eq!(scheduler.next_tick(output), Some(flip + interval));
++    }
++
++    #[test]
++    fn a_returned_buffer_brings_no_tick_forward_that_nobody_missed() {
++        let now = Instant::now();
++        let output = OutputId(7);
++        let interval = Duration::from_millis(16);
++        let mut scheduler = idle_scheduler(now, output, interval);
++        let flip = now + Duration::from_millis(4);
++
++        // The last tick had a buffer.
++        scheduler.mark_output_dirty(output);
++        scheduler.sole_buffer_returned(output, flip);
++        assert_eq!(scheduler.next_tick(output), Some(now + interval));
++
++        // It had none, and nothing is left to draw.
++        let mut scheduler = idle_scheduler(now, output, interval);
++        scheduler.step_with_output_readiness(now + interval, PendingFrame::default(), |_| {
++            (true, false)
++        });
++        scheduler.sole_buffer_returned(output, flip + interval);
++        assert_eq!(scheduler.next_tick(output), Some(now + interval * 2));
++    }
++
+     #[test]
+     fn a_late_wake_without_an_idle_sleep_still_takes_the_missed_edge() {
+         let now = Instant::now();
+-- 
+2.53.0
+

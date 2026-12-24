@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # jingpad-denial-trial: Denial in place of the session on tty1, for a while.
 #
-#   jingpad-denial-trial start [--for SECONDS] [--first-frame SECONDS]
+#   jingpad-denial-trial start [--for SECONDS] [--first-frame SECONDS] [--swipe] [--no-glass]
 #   jingpad-denial-trial stop
 #
 # As root, for example over SSH. The present session on tty1 ends, and it
@@ -9,6 +9,9 @@
 # does not answer for 40 s, or when the time is over (300 s). The trial is a
 # systemd unit, so it does not need the connection that started it. Nothing
 # changes the next start of the tablet: all of it is in /run.
+#
+# --swipe moves the shell with a finger that is not there, and the end of the trial says
+# how many frames a second Denial showed. --no-glass turns the shell's glass off.
 #
 # Logs: /var/log/jingpad-denial-trial/DATE, the last one also as "last".
 #
@@ -45,7 +48,10 @@ snapshot() { # NAME: what the kernel says about the display and the GPU
 
 end_tty1() { # the session there, whoever started it
   local session
-  systemctl stop getty@tty1.service "$unit" 2> /dev/null || true
+  # Two calls. Since version 262 one call is one transaction: when one unit is not loaded,
+  # it stops none of them. getty then starts the session again at once.
+  systemctl stop getty@tty1.service
+  if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
   for session in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
     if [ "$(loginctl show-session -p TTY --value "$session" 2> /dev/null)" = tty1 ]; then
       loginctl terminate-session "$session" || true
@@ -62,9 +68,21 @@ end_tty1() { # the session there, whoever started it
   sleep 1
 }
 
+# Denial asks for PulseAudio, and WirePlumber then opens every sound device. On the vendor's
+# kernel one of them (FE_DAI_ID_FM_CAPTURE_AP) ends in a panic.
+hide_sound() {
+  [ -d /dev/snd ] || return 0
+  mountpoint -q /dev/snd || mount -t tmpfs -o mode=755 trial-no-sound /dev/snd
+  say "sound devices hidden: $(find /dev/snd -mindepth 1 | wc -l) left"
+}
+show_sound() {
+  if grep -q '^trial-no-sound /dev/snd ' /proc/mounts; then umount -l /dev/snd; fi
+}
+
 prepare() {
+  hide_sound
   mkdir -p "$state/config/denial" /run/systemd/user
-  install -m644 @settings@ "$state/config/denial/settings.json"
+  install -m644 "$settings" "$state/config/denial/settings.json"
   touch "$state/config/denial/welcome"
   chown -R "$user:" "$state/config"
   # denial-session wants its own target in the user's systemd.
@@ -98,6 +116,23 @@ journal() { journalctl --no-pager -o short-monotonic -t "$unit" --since "@$began
 # Reads all of it: with pipefail, "grep -q" would break the pipe and look like a miss.
 in_journal() { journal | grep -E "$1" > /dev/null; }
 
+# Seconds in which the shell moved, and the frames that the display showed in them.
+speed() {
+  journal | awk '
+    /source="output_scheduler"/ {
+      split("", value)
+      for (i = 1; i <= NF; i++) { split($i, pair, "="); value[pair[1]] = pair[2] }
+      if (value["interval_ms"] < 1200 && value["presentations"] >= 10)
+        print value["presentations"] * 1000 / value["interval_ms"], value["completion_interval_p50_us"] / 1000, value["deadline_to_fence_p50_us"] / 1000, value["deadline_to_fence_p95_us"] / 1000
+    }' | sort -n | awk '
+    { line[NR] = $0 }
+    END {
+      if (!NR) { print "the shell did not move"; exit }
+      split(line[int((NR + 1) / 2)], middle, " ")
+      printf "%.1f frames per second while the shell moved (median of %d s; %.1f ms from frame to frame, a frame takes %.1f ms, 1 in 20 more than %.1f)\n", middle[1], NR, middle[2], middle[3], middle[4]
+    }'
+}
+
 picture() { # NAME: from Denial itself, so it also shows that Denial answers
   local display file
   display=$(journal | sed -n 's/.*wayland_display="\([^"]*\)".*/\1/p' | tail -1)
@@ -124,6 +159,11 @@ watch() { # ends with the reason in $result
         sleep 5
         snapshot first
         picture first || say "no picture"
+        # A panic takes everything that is not on the disk.
+        journal > "$logs/denial-first.log"
+        sync
+        say "the logs until here are on the disk"
+        if [ -n "$swipe" ]; then jingpad-swipe $((for_seconds > 20 ? for_seconds - 15 : 5)) & fi
       elif [ "$now" -ge "$first_frame" ]; then
         result="FAIL no frame in $now s"
         return
@@ -164,8 +204,10 @@ run() {
   end_tty1
   snapshot free
   say "each step of the graphics path, without a compositor"
+  # As root: Linux 4.14 lets only an authenticated client export a buffer. A compositor is
+  # that as the display's master, through logind. Without it only root is.
   # shellcheck disable=SC2016
-  if ! as_user GBM_DUMB_LOG=1 timeout 60 "$wrapper" sh -c \
+  if ! GBM_DUMB_LOG=1 timeout 60 "$wrapper" sh -c \
     'exec gpu-path-check "$DENIAL_DRM_DEVICE" "$DENIAL_RENDER_DEVICE"' 2>&1 | tee "$logs/path-check.log"; then
     result="FAIL gpu-path-check: $(grep -m1 FAIL "$logs/path-check.log" ||
       echo "a crash, or no end in 60 s, after: $(grep ^ok "$logs/path-check.log" | tail -1)")"
@@ -176,6 +218,7 @@ run() {
   start_denial
   watch
   say "$result"
+  say "$(speed)"
 }
 
 # ExecStopPost of that unit: after any end of it.
@@ -186,6 +229,8 @@ back() {
   journal > "$logs/denial.log" || true
   journalctl --no-pager -k -o short-monotonic --since "@$began" > "$logs/kernel.log" || true
   find /run/systemd/user -maxdepth 1 -lname "$denial/*" -delete
+  show_sound
+  sync
   systemctl start getty@tty1.service
   for _ in $(seq 20); do
     if pgrep -t tty1 -u "$user" > /dev/null; then break; fi
@@ -201,13 +246,16 @@ back() {
     fi
   fi
   [ -s "$logs/result" ] || echo "FAIL the trial was stopped" > "$logs/result"
+  sync
   touch "$logs/done"
 }
 
 start() {
-  first_frame=60 for_seconds=300
+  first_frame=60 for_seconds=300 swipe='' settings=@settings@
   while [ $# -gt 0 ]; do
     case $1 in
+      --swipe) swipe=1; shift; continue ;;
+      --no-glass) settings=@settingsNoGlass@; shift; continue ;;
       --for) for_seconds=$2 ;;
       --first-frame) first_frame=$2 ;;
       *) echo "jingpad-denial-trial: unknown option $1" >&2; exit 2 ;;
@@ -237,6 +285,7 @@ start() {
     -p RuntimeMaxSec=$((for_seconds + first_frame + 120)) \
     --setenv=PATH="$PATH" --setenv=user="$user" --setenv=logs="$logs" \
     --setenv=for_seconds="$for_seconds" --setenv=first_frame="$first_frame" \
+    --setenv=swipe="$swipe" --setenv=settings="$settings" \
     --setenv=TRIAL_WRAPPER="$wrapper" --setenv=TRIAL_RESET="${TRIAL_RESET:-}" \
     --setenv=DENIAL_RUST_LOG="${DENIAL_RUST_LOG:-}" \
     "$self" run

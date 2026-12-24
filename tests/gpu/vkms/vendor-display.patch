@@ -1,0 +1,217 @@
+vkms: options for what the vendor's display driver of the JingPad A1 does
+
+region: one small region of memory for the buffers of all clients, with the console's
+in it. export_needs_auth: Linux 4.14 lets only an authenticated client (the DRM master
+or root) export a dma-buf. panel_mhz: the panel runs at 49.57 Hz while the mode says 60.
+untimed_flips: the driver sends the flip event without a time and a sequence. For tests
+only.
+
+diff --git a/vkms_crtc.c b/vkms_crtc.c
+index bd79f24..491b095 100644
+--- a/vkms_crtc.c
++++ b/vkms_crtc.c
+@@ -11,6 +11,40 @@
+ 
+ #include "vkms_drv.h"
+ 
++static int vkms_crtc_enable_vblank(struct drm_crtc *crtc)
++{
++	struct drm_vblank_crtc_timer *timer = &drm_crtc_vblank_crtc(crtc)->vblank_timer;
++	unsigned long flags;
++	int ret = drm_crtc_vblank_start_timer(crtc);
++
++	if (!ret && vkms_panel_mhz) {
++		spin_lock_irqsave(&timer->interval_lock, flags);
++		timer->interval = ns_to_ktime(div_u64(1000000000000ull, vkms_panel_mhz));
++		spin_unlock_irqrestore(&timer->interval_lock, flags);
++	}
++	return ret;
++}
++
++static void vkms_crtc_send_untimed_flip(struct drm_crtc *crtc)
++{
++	struct vkms_output *output = drm_crtc_to_vkms_output(crtc);
++	struct drm_pending_vblank_event *flip;
++	unsigned long flags;
++
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	flip = output->untimed_flip;
++	output->untimed_flip = NULL;
++	if (flip) {
++		flip->event.vbl.sequence = 0;
++		flip->event.vbl.tv_sec = 0;
++		flip->event.vbl.tv_usec = 0;
++		drm_send_event_locked(crtc->dev, &flip->base);
++	}
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++	if (flip)
++		drm_crtc_vblank_put(crtc);
++}
++
+ static bool vkms_crtc_handle_vblank_timeout(struct drm_crtc *crtc)
+ {
+ 	struct vkms_output *output = drm_crtc_to_vkms_output(crtc);
+@@ -48,6 +82,8 @@ static bool vkms_crtc_handle_vblank_timeout(struct drm_crtc *crtc)
+ 			DRM_DEBUG_DRIVER("Composer worker already queued\n");
+ 	}
+ 
++	vkms_crtc_send_untimed_flip(crtc);
++
+ 	dma_fence_end_signalling(fence_cookie);
+ 
+ 	return true;
+@@ -103,7 +139,9 @@ static const struct drm_crtc_funcs vkms_crtc_funcs = {
+ 	.reset                  = vkms_atomic_crtc_reset,
+ 	.atomic_duplicate_state = vkms_atomic_crtc_duplicate_state,
+ 	.atomic_destroy_state   = vkms_atomic_crtc_destroy_state,
+-	DRM_CRTC_VBLANK_TIMER_FUNCS,
++	.enable_vblank		= vkms_crtc_enable_vblank,
++	.disable_vblank		= drm_crtc_vblank_helper_disable_vblank_timer,
++	.get_vblank_timestamp	= drm_crtc_vblank_helper_get_vblank_timestamp_from_timer,
+ 	.get_crc_sources	= vkms_get_crc_sources,
+ 	.set_crc_source		= vkms_set_crc_source,
+ 	.verify_crc_source	= vkms_verify_crc_source,
+@@ -178,6 +216,8 @@ static void vkms_crtc_atomic_flush(struct drm_crtc *crtc,
+ 
+ 		if (drm_crtc_vblank_get(crtc) != 0)
+ 			drm_crtc_send_vblank_event(crtc, crtc->state->event);
++		else if (vkms_untimed_flips)
++			vkms_output->untimed_flip = crtc->state->event;
+ 		else
+ 			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
+ 
+diff --git a/vkms_drv.c b/vkms_drv.c
+index e8472d9..ef3609b 100644
+--- a/vkms_drv.c
++++ b/vkms_drv.c
+@@ -25,6 +25,7 @@
+ #include <drm/drm_managed.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_gem_shmem_helper.h>
++#include <drm/drm_prime.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "vkms_config.h"
+@@ -49,6 +50,90 @@ static bool enable_overlay;
+ module_param_named(enable_overlay, enable_overlay, bool, 0444);
+ MODULE_PARM_DESC(enable_overlay, "Enable/Disable overlay support");
+ 
++/* What the vendor's display driver of the JingPad A1 does on Linux 4.14. */
++unsigned int vkms_panel_mhz;
++module_param_named(panel_mhz, vkms_panel_mhz, uint, 0444);
++MODULE_PARM_DESC(panel_mhz, "Real refresh rate in mHz, whatever the mode says (0: as the mode)");
++
++bool vkms_untimed_flips;
++module_param_named(untimed_flips, vkms_untimed_flips, bool, 0444);
++MODULE_PARM_DESC(untimed_flips, "Flip events have no time and no sequence");
++
++static bool export_needs_auth;
++module_param(export_needs_auth, bool, 0444);
++MODULE_PARM_DESC(export_needs_auth, "Only an authenticated client exports a dma-buf");
++
++static ulong region;
++module_param(region, ulong, 0444);
++MODULE_PARM_DESC(region, "Bytes for all dumb buffers of all clients (0: no limit)");
++
++static atomic_long_t region_used;
++
++struct vkms_gem {
++	struct drm_gem_shmem_object shmem; /* first: freed through its address */
++	size_t taken;
++};
++
++static void vkms_gem_free(struct drm_gem_object *obj)
++{
++	struct vkms_gem *gem = container_of(to_drm_gem_shmem_obj(obj), struct vkms_gem, shmem);
++
++	atomic_long_sub(gem->taken, &region_used);
++	drm_gem_shmem_object_free(obj);
++}
++
++static const struct drm_gem_object_funcs vkms_gem_funcs = {
++	.free = vkms_gem_free,
++	.print_info = drm_gem_shmem_object_print_info,
++	.pin = drm_gem_shmem_object_pin,
++	.unpin = drm_gem_shmem_object_unpin,
++	.get_sg_table = drm_gem_shmem_object_get_sg_table,
++	.vmap = drm_gem_shmem_object_vmap,
++	.vunmap = drm_gem_shmem_object_vunmap,
++	.mmap = drm_gem_shmem_object_mmap,
++	.vm_ops = &drm_gem_shmem_vm_ops,
++};
++
++static struct drm_gem_object *vkms_gem_create_object(struct drm_device *dev, size_t size)
++{
++	struct vkms_gem *gem = kzalloc(sizeof(*gem), GFP_KERNEL);
++
++	if (!gem)
++		return ERR_PTR(-ENOMEM);
++	gem->shmem.base.funcs = &vkms_gem_funcs;
++	return &gem->shmem.base;
++}
++
++static int vkms_dumb_create(struct drm_file *file, struct drm_device *dev,
++			    struct drm_mode_create_dumb *args)
++{
++	size_t size = PAGE_ALIGN(DIV_ROUND_UP(args->width * args->bpp, 8) * args->height);
++	struct drm_gem_object *obj;
++	int ret;
++
++	if (atomic_long_add_return(size, &region_used) > region && region) {
++		atomic_long_sub(size, &region_used);
++		return -ENOMEM;
++	}
++	ret = drm_gem_shmem_dumb_create(file, dev, args);
++	if (ret) {
++		atomic_long_sub(size, &region_used);
++		return ret;
++	}
++	obj = drm_gem_object_lookup(file, args->handle);
++	container_of(to_drm_gem_shmem_obj(obj), struct vkms_gem, shmem)->taken = size;
++	drm_gem_object_put(obj);
++	return 0;
++}
++
++static int vkms_prime_handle_to_fd(struct drm_device *dev, struct drm_file *file, u32 handle,
++				   u32 flags, int *prime_fd)
++{
++	if (export_needs_auth && !file->authenticated)
++		return -EACCES;
++	return drm_gem_prime_handle_to_fd(dev, file, handle, flags, prime_fd);
++}
++
+ DEFINE_DRM_GEM_FOPS(vkms_driver_fops);
+ 
+ static void vkms_atomic_commit_tail(struct drm_atomic_state *old_state)
+@@ -82,7 +167,10 @@ static void vkms_atomic_commit_tail(struct drm_atomic_state *old_state)
+ static const struct drm_driver vkms_driver = {
+ 	.driver_features	= DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_GEM,
+ 	.fops			= &vkms_driver_fops,
+-	DRM_GEM_SHMEM_DRIVER_OPS,
++	.gem_prime_import_sg_table = drm_gem_shmem_prime_import_sg_table,
++	.gem_create_object	= vkms_gem_create_object,
++	.dumb_create		= vkms_dumb_create,
++	.prime_handle_to_fd	= vkms_prime_handle_to_fd,
+ 	DRM_FBDEV_SHMEM_DRIVER_OPS,
+ 
+ 	.name			= DRIVER_NAME,
+diff --git a/vkms_drv.h b/vkms_drv.h
+index fb9711e..9bfaff9 100644
+--- a/vkms_drv.h
++++ b/vkms_drv.h
+@@ -222,8 +222,15 @@ struct vkms_output {
+ 	struct vkms_crtc_state *composer_state;
+ 
+ 	spinlock_t composer_lock;
++
++	/* The flip that waits for the next refresh, under the device's event_lock. */
++	struct drm_pending_vblank_event *untimed_flip;
+ };
+ 
++/* See vkms_drv.c. */
++extern unsigned int vkms_panel_mhz;
++extern bool vkms_untimed_flips;
++
+ struct vkms_config;
+ 
+ /**

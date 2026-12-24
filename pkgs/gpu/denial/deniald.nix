@@ -1,4 +1,4 @@
-# Upstream's deniald with our patch. Upstream's own Nix expression builds it. That takes
+# Upstream's deniald with our two patches. Upstream's own Nix expression builds it. That takes
 # most of an hour.
 { callPackage }:
 let
@@ -19,7 +19,10 @@ in
 }).overrideAttrs
   (old: {
     pname = "deniald";
-    patches = [ ./two-scanout-buffers.patch ];
+    patches = [
+      ./two-scanout-buffers.patch
+      ./draw-when-the-flip-returns-a-buffer.patch
+    ];
     patchFlags = [ "-p2" ]; # upstream builds below source/compositor
     cargoBuildFlags = [
       "--features"

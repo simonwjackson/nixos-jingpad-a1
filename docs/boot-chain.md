@@ -101,8 +101,10 @@ the PMIC's watchdog any more, and it ends the hang:
 | The start guard, and the trial's last step | they use the kernel's emergency restart, which runs no driver's shutdown |
 | systemd (`systemctl reboot`, the trial's first step) | the PMIC after 2 minutes (`RebootWatchdogSec`). In a trial the kernel is asked after 90 seconds |
 
-The first row ran in the virtual tablet, with a panel that could not be taken over. The others
-are read from the code for this case.
+Each of them ran in the virtual tablet after a panel that could not be taken over, and ended in
+a reset with the mark "normal": the rescue 117 seconds after its decision, the emergency
+restart after 3, and a restart by process 1, as systemd does it, after 50. That one crashes
+too, but a kernel that loses process 1 panics, and restarts by itself (`panic=5`).
 
 **What these nets do not catch:** a hang before the first words (a wrong device tree), a
 partition with a broken image that the bootloader refuses, and an empty battery.

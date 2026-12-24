@@ -33,6 +33,10 @@ PARTITIONS = {
     50: ("userdata", 12 << 30),
 }
 MONITOR = "console=ttyAMA0"
+# How long one command of the rescue may take. The installation is the longest.
+COMMAND_SECONDS = 4 * 3600
+# How long a machine may take to end after it was asked to.
+END_SECONDS = 1800
 
 
 def run(*command, **more):
@@ -169,7 +173,7 @@ class Machine:
     def jingpad(self, *command, check=True):
         result = subprocess.run(
             ["jingpad", "--address", "127.0.0.1", "--port", "23231", *map(str, command)],
-            capture_output=True, text=True, check=False, timeout=3600,
+            capture_output=True, text=True, check=False, timeout=COMMAND_SECONDS,
         )  # fmt: skip
         print(f"$ jingpad {' '.join(map(str, command))}\n{result.stdout}{result.stderr}", flush=True)
         assert (result.returncode == 0) == check, f"code {result.returncode}"
@@ -246,19 +250,47 @@ def first_start(a, disk, untouched):
         m.jingpad("start")
         look_at_nixos(m, first=True)
         m.ssh("echo still here > /root/mark; sync; systemctl reboot", check=False)
-        m.ended(600)
+        m.ended(END_SECONDS)
+
+
+def keep_running(m):
+    """What docs/install.md says to do. The trial counts from the start of the kernel, and a
+    loaded computer needs more than its 30 minutes for what comes next."""
+    # Not before the start counts: that needs the trial.
+    m.ssh("until [ ! -e /var/lib/jingpad/start-attempt ]; do sleep 2; done")
+    # The brackets keep pgrep from finding the shell that runs it.
+    m.ssh("systemctl is-active jingpad-trial && pgrep -f '[t]rial.sh'")
+    m.ssh("systemctl stop jingpad-trial")
+    assert sorted(m.ssh("systemctl show jingpad-trial -p ActiveState,MainPID").split()) == ["ActiveState=inactive", "MainPID=0"]
+    m.ssh("! pgrep -f '[t]rial.sh'")
+
+
+def end_by_the_trial(m):
+    """The trial restarts the system. The same service, with one minute."""
+    assert not m.has("the trial is over")
+    m.ssh(
+        "set -e; d=/run/systemd/system/jingpad-trial.service.d; mkdir -p $d;"
+        " old=$(grep ^ExecStart= /etc/systemd/system/jingpad-trial.service);"
+        " new=$(echo \"$old\" | sed -E 's/(trial.sh) [0-9]+ /\\1 1 /'); [ \"$new\" != \"$old\" ];"
+        " printf '[Service]\\nExecStart=\\n%s\\n' \"$new\" > $d/minute.conf;"
+        " systemctl daemon-reload; systemctl restart jingpad-trial"
+    )
+    m.ended(END_SECONDS)
+    assert m.has("jingpad-trial: the trial is over: restart")
+    # Both are right. systemd has 90 seconds, which can be too few on a loaded computer.
+    print("restarted by", "the kernel" if m.has("systemd did not restart the tablet") else "systemd", flush=True)
 
 
 def look_at_nixos(m, first):
     m.ssh("true", wait=1500)
     print(f"{m.name}: SSH over the USB network after {int(time.monotonic() - m.start)} seconds", flush=True)
+    keep_running(m)
     m.ssh("systemctl is-system-running --wait; systemctl --failed --no-legend --plain", check=False)
     failed = {line.split()[0] for line in m.ssh("systemctl --failed --no-legend --plain", check=False).splitlines()}
     assert failed <= set(m.a.may_fail.split()), failed
     root = m.ssh("findmnt -n -o SOURCE,FSTYPE,OPTIONS /")
     assert re.match(r"/dev/(dm-0|mapper/\S+|root) +ext4 +rw,", root), root
     assert int(m.ssh("df --output=size -BM / | tail -n 1").strip(" M\n")) > 5000
-    m.ssh("test ! -e /var/lib/jingpad/start-attempt")
     m.ssh("grep -q dummy_udc /sys/kernel/config/usb_gadget/jingpad/UDC")
     m.ssh("ip -4 address show usb0 | grep -F 172.16.42.1/24")
     # What jingpad-wireless needs before it can look at the chip.
@@ -272,7 +304,6 @@ def look_at_nixos(m, first):
     out = m.ssh("dd if=/dev/zero of=/dev/disk/by-partlabel/prodnv bs=4096 count=1 conv=fsync 2>&1", check=False)
     assert "Operation not permitted" in out, out
     m.ssh("nix-store --verify --check-contents && nix-store -q --references /run/current-system > /dev/null")
-    m.ssh("systemctl show jingpad-trial -p ActiveState --value | grep -x active; systemctl stop jingpad-trial")
     compare = "jingpad-write-boot-image --compare recovery 2>&1"
     if first:
         assert "has another boot image than this system" in m.ssh(compare, check=False)
@@ -296,14 +327,13 @@ def later_starts(a, disk):
         look_at_nixos(m, first=False)
         # As if the next start never reached SSH.
         m.ssh("touch /var/lib/jingpad/start-attempt; sync; systemctl reboot", check=False)
-        m.ended(600)
+        m.ended(END_SECONDS)
     with Machine(a, image, "after-a-hang") as m:
         m.jingpad("wait", "--seconds", 600)
         assert m.has("did not reach SSH")
         m.jingpad("start")
         m.ssh("cat /root/mark", wait=1500)
-        m.ssh("systemctl reboot", check=False)
-        m.ended(600)
+        end_by_the_trial(m)
 
 
 def remove(a, disk):
@@ -312,7 +342,7 @@ def remove(a, disk):
         m.jingpad("remove")
         assert "root none" in m.jingpad("info")
         assert "will not" not in m.jingpad("android")
-        m.ended(300)
+        m.ended(END_SECONDS)
     fsck(a, disk)
 
 

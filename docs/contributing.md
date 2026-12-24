@@ -48,6 +48,7 @@ nix fmt
 | `gpu-trial` | the trial of Denial gives the screen back, whatever goes wrong | KVM, the same |
 | `gpu-pacing-vendor-kernel`, `gpu-pacing-mainline` | how many frames a second Denial shows while a finger moves it ([graphics](graphics.md#frame-rate)) | KVM, the same |
 | `gpu-shade` | Denial's shade can be read with this tablet's settings ([graphics](graphics.md#settings-for-this-tablet)) | KVM, the same |
+| `gpu-session` | Denial starts by itself, without a GPU too. The power key turns the display off and on, nothing reaches sleep, and it comes back when it ends | KVM, the same |
 | `gpu-vendor-egl`, `gpu-run` | the EGL layer and the program's environment. In `checks.aarch64-linux` | an aarch64 builder |
 | `finished-images` | the finished boot images against the rules of the bootloader | a kernel |
 | `kernel-variants` | the kernels `audio`, `ports` and `sleep`, with their modules | three kernels |

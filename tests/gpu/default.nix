@@ -39,6 +39,10 @@ in
     inherit pkgs;
     inherit (gpu) denial;
   };
+  session = import ./session.nix {
+    inherit pkgs;
+    inherit (gpu) denial;
+  };
   trial = import ./trial.nix {
     inherit pkgs;
     inherit (gpu) denial;

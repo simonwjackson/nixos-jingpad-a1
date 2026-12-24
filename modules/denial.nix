@@ -12,12 +12,12 @@ let
   gpu = import ../pkgs/gpu { inherit pkgs; };
   format = pkgs.formats.json { };
   # In a login shell (ExecStart), so that Denial and the programs that it starts have the
-  # environment that the user has everywhere else.
+  # environment that the user has everywhere else. jingpad-gpu-run is a program of the
+  # system (gpu.nix).
   session = pkgs.writeShellScript "jingpad-denial-session" ''
     export PATH=${
       lib.makeBinPath [
         cfg.package
-        gpu.run
         # denial-session looks for it also when it does not start it.
         pkgs.xwayland
       ]

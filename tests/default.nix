@@ -196,6 +196,7 @@ in
     gpu-pacing-vendor-kernel = gpuTests.pacing-vendor-kernel;
     gpu-pacing-mainline = gpuTests.pacing-mainline;
     gpu-shade = gpuTests.shade;
+    gpu-session = gpuTests.session;
   };
 
   tablet = {

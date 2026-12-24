@@ -132,8 +132,7 @@ rescue() { # WHY SECONDS
     if grep -qx configured /sys/class/udc/*/state 2> /dev/null; then alone=0; else alone=$((alone + 5)); fi
     if [ $alone -ge "$2" ]; then
       log "no computer for $2 seconds: restart"
-      sync
-      reboot -f
+      restart
     fi
   done
 }

@@ -145,6 +145,6 @@ case "${1:-}" in
   install) [ $# = 4 ] || stop "use: jingpad install BYTES SHA256 MIB"; install "$2" "$3" "$4" ;;
   remove) remove ;;
   start) touch /tmp/start; echo "NixOS starts now" ;;
-  android) echo "restarting"; sync; (sleep 1; reboot -f) & ;;
+  android) echo "restarting"; (sleep 1; restart) & ;;
   *) usage; exit 2 ;;
 esac

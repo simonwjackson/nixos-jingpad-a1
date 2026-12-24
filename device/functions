@@ -18,6 +18,16 @@ MAP=jingpad-root
 
 log() { echo "<4>jingpad-init: $*" > /dev/kmsg; }
 
+# The only way in which this ramdisk restarts the tablet. The feeder of the watchdog goes
+# first, and hard, so that it cannot stop the timer: a restart can hang, for example in the
+# display driver when it could not take the panel over. Then the PMIC must end it, 120
+# seconds after its last food. Nothing may feed it once a restart is decided.
+restart() {
+  killall -9 watchdog 2> /dev/null
+  sync
+  reboot -f
+}
+
 # partition NAME: its device. Fails when there is none or more than one.
 partition() {
   # shellcheck disable=SC2046 # one word for each file

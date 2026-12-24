@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch /run/master/wanted")
         machine.succeed(f"TRIAL_RESET=${reset} jingpad-denial-trial start {options} > /tmp/start.log 2>&1 &")
         if meanwhile:
-            machine.wait_until_succeeds("grep -q 'first frame' /var/log/jingpad-denial-trial/last/trial.log", timeout=90)
+            machine.wait_until_succeeds("grep -q 'first frame' /var/log/jingpad-denial-trial/last/trial.log", timeout=30)
             machine.succeed(meanwhile)
         machine.wait_until_succeeds("test -e /var/log/jingpad-denial-trial/last/done", timeout=200)
         machine.sleep(3)

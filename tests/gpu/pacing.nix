@@ -1,7 +1,7 @@
 # How many frames Denial shows while a finger moves its shell, on a display like the one of
 # the vendor's 4.14 kernel: the panel runs at 49.57 Hz while its mode says 60, flips have
 # no time, and the memory holds three buffers of which the console has one (vkms/). Half
-# the panel's width and height, and no glass: Mesa on the processor must not be what limits
+# the panel's width and height, and this tablet's settings, without glass: Mesa on the processor must not be what limits
 # the rate. deadline_to_fence in the output says how long a frame took.
 {
   pkgs,
@@ -16,7 +16,8 @@ let
   inherit (pkgs) lib;
   settings = pkgs.writeText "settings.json" (
     builtins.toJSON (
-      lib.importJSON ../../pkgs/gpu/trial/settings.json // { appearance.transparencyMode = "off"; }
+      lib.importJSON ../../pkgs/gpu/denial/settings.json
+      // lib.importJSON ../../pkgs/gpu/trial/settings.json
     )
   );
   gbm-dumb = pkgs.callPackage ../../pkgs/gpu/gbm-dumb { drivers = [ "vkms" ]; };

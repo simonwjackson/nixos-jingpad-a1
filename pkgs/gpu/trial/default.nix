@@ -53,7 +53,7 @@ writeShellApplication {
         "@denial@"
         "@wrapper@"
         "@settings@"
-        "@settingsNoGlass@"
+        "@settingsGlass@"
         "@outputs@"
         "@session@"
         "@path@"
@@ -61,10 +61,11 @@ writeShellApplication {
       [
         "${denial}"
         "${lib.getExe run}"
-        "${./settings.json}"
-        "${writeText "settings-no-glass.json" (
-          builtins.toJSON (lib.importJSON ./settings.json // { appearance.transparencyMode = "off"; })
+        # The settings for this tablet, and no lock and no dark screen.
+        "${writeText "settings.json" (
+          builtins.toJSON (lib.importJSON ../denial/settings.json // lib.importJSON ./settings.json)
         )}"
+        "${./settings.json}"
         "${outputs}"
         "${session}"
         # denial-session looks for Xwayland also when it does not start it.

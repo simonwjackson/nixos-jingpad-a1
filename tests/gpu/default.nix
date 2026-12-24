@@ -35,6 +35,10 @@ in
     buffers = 3;
     vendorKernel = false;
   };
+  shade = import ./shade.nix {
+    inherit pkgs;
+    inherit (gpu) denial;
+  };
   trial = import ./trial.nix {
     inherit pkgs;
     inherit (gpu) denial;

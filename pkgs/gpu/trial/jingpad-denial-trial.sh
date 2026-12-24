@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # jingpad-denial-trial: Denial in place of the session on tty1, for a while.
 #
-#   jingpad-denial-trial start [--for SECONDS] [--first-frame SECONDS] [--swipe] [--no-glass]
+#   jingpad-denial-trial start [--for SECONDS] [--first-frame SECONDS] [--swipe] [--glass]
 #   jingpad-denial-trial stop
 #
 # As root, for example over SSH. The present session on tty1 ends, and it
@@ -11,7 +11,8 @@
 # changes the next start of the tablet: all of it is in /run.
 #
 # --swipe moves the shell with a finger that is not there, and the end of the trial says
-# how many frames a second Denial showed. --no-glass turns the shell's glass off.
+# how many frames a second Denial showed. --glass leaves the shell's glass on, which costs
+# this GPU two frames of three (docs/graphics.md, "Frame rate").
 #
 # Logs: /var/log/jingpad-denial-trial/DATE, the last one also as "last".
 #
@@ -38,7 +39,8 @@ as_user() {
 snapshot() { # NAME: what the kernel says about the display and the GPU
   local at
   for at in /sys/kernel/debug/dri/*/{state,framebuffer} /sys/kernel/debug/pvr/status \
-    /sys/kernel/debug/ion/heaps/*fb*; do
+    /sys/kernel/debug/ion/heaps/*fb* /sys/class/devfreq/*.gpu/{governor,trans_stat} \
+    /sys/devices/system/cpu/cpufreq/policy*/{scaling_governor,stats/time_in_state}; do
     if [ -r "$at" ]; then
       echo "== $at"
       timeout 5 cat "$at" || true
@@ -123,14 +125,31 @@ speed() {
       split("", value)
       for (i = 1; i <= NF; i++) { split($i, pair, "="); value[pair[1]] = pair[2] }
       if (value["interval_ms"] < 1200 && value["presentations"] >= 10)
-        print value["presentations"] * 1000 / value["interval_ms"], value["completion_interval_p50_us"] / 1000, value["deadline_to_fence_p50_us"] / 1000, value["deadline_to_fence_p95_us"] / 1000
+        print value["presentations"] * 1000 / value["interval_ms"], value["completion_interval_p50_us"] / 1000, value["deadline_to_fence_p50_us"] / 1000, value["deadline_to_fence_p95_us"] / 1000, value["deadline_to_ready_p50_us"] / 1000, value["ready_to_fence_avg_us"] / 1000
     }' | sort -n | awk '
     { line[NR] = $0 }
     END {
       if (!NR) { print "the shell did not move"; exit }
       split(line[int((NR + 1) / 2)], middle, " ")
-      printf "%.1f frames per second while the shell moved (median of %d s; %.1f ms from frame to frame, a frame takes %.1f ms, 1 in 20 more than %.1f)\n", middle[1], NR, middle[2], middle[3], middle[4]
+      printf "%.1f frames per second while the shell moved (median of %d s; %.1f ms from frame to frame, a frame takes %.1f ms, 1 in 20 more than %.1f; processor %.1f, then GPU %.1f)\n", middle[1], NR, middle[2], middle[3], middle[4], middle[5], middle[6]
     }'
+}
+
+# How long the GPU ran at each clock between two snapshots. Idle time counts for the
+# clock that was set.
+gpu_clock() { # FROM TO
+  awk '
+    /^== / { gpu = /trans_stat/; next }
+    gpu && /^[* ]*[0-9]+:/ {
+      gsub(/[*:]/, " ")
+      if (NR == FNR) from[$1] = $NF; else { spent[$1] = $NF - from[$1]; all += spent[$1] }
+    }
+    END {
+      if (all <= 0) exit
+      printf "GPU clock:"
+      for (hz = 0; hz <= 1000000000; hz += 100000) if (spent[hz] > 0) printf " %d MHz %d %%", hz / 1000000, spent[hz] * 100 / all
+      print ""
+    }' "$logs/$1.txt" "$logs/$2.txt"
 }
 
 picture() { # NAME: from Denial itself, so it also shows that Denial answers
@@ -152,7 +171,9 @@ watch() { # ends with the reason in $result
       return
     fi
     if [ -z "$frames" ]; then
-      if in_journal ' presentations=[1-9]'; then
+      # A flip that the kernel finished. Not the counts of "output_scheduler": Denial writes
+      # those with a later frame, and a still screen has none until its clock moves.
+      if in_journal 'source="drm_feedback"'; then
         frames=1
         end=$((now + for_seconds))
         say "first frame on the display within $now s"
@@ -219,6 +240,7 @@ run() {
   watch
   say "$result"
   say "$(speed)"
+  if grep -qs trans_stat "$logs/end.txt"; then say "$(gpu_clock first end)"; fi
 }
 
 # ExecStopPost of that unit: after any end of it.
@@ -255,7 +277,7 @@ start() {
   while [ $# -gt 0 ]; do
     case $1 in
       --swipe) swipe=1; shift; continue ;;
-      --no-glass) settings=@settingsNoGlass@; shift; continue ;;
+      --glass) settings=@settingsGlass@; shift; continue ;;
       --for) for_seconds=$2 ;;
       --first-frame) first_frame=$2 ;;
       *) echo "jingpad-denial-trial: unknown option $1" >&2; exit 2 ;;

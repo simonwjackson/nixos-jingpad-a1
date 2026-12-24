@@ -1,10 +1,11 @@
 /* A finger on a touch screen that never stops.
  *
- *   jingpad-swipe SECONDS
+ *   jingpad-swipe SECONDS [X]
  *
  * It pulls the panel at the top of Denial's mobile shell down and up again, with a
  * sample every 10 ms like the JingPad's touch screen, so every frame has something new
- * to draw and two runs can be compared. Needs root for /dev/uinput.
+ * to draw and two runs can be compared. X is where it starts, of 1512: 400 opens the
+ * notifications, 1200 the quick settings. Needs root for /dev/uinput.
  */
 #include <fcntl.h>
 #include <linux/uinput.h>
@@ -58,10 +59,10 @@ static double now(void)
 int main(int argc, char **argv)
 {
 	struct uinput_setup setup = { .id = { .bustype = BUS_VIRTUAL } };
-	double start, at;
+	double start, at, x = argc == 3 ? atof(argv[2]) : 400;
 
-	if (argc != 2) {
-		fprintf(stderr, "usage: jingpad-swipe SECONDS\n");
+	if (argc != 2 && argc != 3) {
+		fprintf(stderr, "usage: jingpad-swipe SECONDS [X]\n");
 		return 2;
 	}
 	screen = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
@@ -89,11 +90,11 @@ int main(int argc, char **argv)
 	put(EV_ABS, ABS_MT_SLOT, 0);
 	put(EV_ABS, ABS_MT_TRACKING_ID, 1);
 	put(EV_KEY, BTN_TOUCH, 1);
-	move(400, 4);
+	move(x, 4);
 	put(EV_SYN, SYN_REPORT, 0);
 	for (start = now(); (at = now() - start) < atof(argv[1]);) {
 		usleep(10000);
-		move(400 + 40 * sin(at * 5), 10 + 700 * (1 - cos(at * 2)));
+		move(x + 40 * sin(at * 5), 10 + 700 * (1 - cos(at * 2)));
 		put(EV_SYN, SYN_REPORT, 0);
 	}
 	put(EV_ABS, ABS_MT_TRACKING_ID, -1);

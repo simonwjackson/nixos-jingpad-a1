@@ -44,7 +44,8 @@ gets the address by DHCP. If it does not, give the new network card `172.16.42.2
 
 The serial port `/dev/ttyACM0` has a shell too, for a computer without the network card.
 
-Without a computer on the cable the rescue restarts the tablet after 15 minutes.
+Without a computer on the cable the rescue restarts the tablet after 15 minutes, and after 5
+when it runs because NixOS did not start.
 
 ## Nothing answers
 
@@ -74,21 +75,24 @@ The first look, over SSH, while you look at the panel:
 
 ```sh
 dmesg | grep -iE 'roc1|panel|fpga|dsi'
-echo 10 > /sys/module/panel_jingpad_lattice/parameters/max_level
-echo 10 > /sys/class/backlight/jingpad-oled/brightness
+jingpad-light 10 5     # level 10 for 5 minutes. Then the panel is dark again
+jingpad-light off      # at once
 ```
+
+`hardware.jingpad-a1.panel.maxLevel = 10;` makes it permanent. The panel then has that
+brightness after each start, and nothing can make it brighter.
 
 | You see | Do |
 | --- | --- |
 | The login text, in portrait | It works. Put `hardware.jingpad-a1.panel.maxLevel = 10;` into your configuration, and please [tell us](contributing.md) |
-| Nothing | Set both to 0 again and look at the log. `do not retry` in it means that the driver stopped on purpose |
-| Stripes, or one colour that stands still | Set both to 0 at once. A panel that shows nonsense for long can be damaged |
+| Nothing | `jingpad-light off`, and look at the log. `do not retry` in it means that the driver stopped on purpose |
+| Stripes, or one colour that stands still | `jingpad-light off` at once. A panel that shows nonsense for long can be damaged |
 
 Rules for the panel:
 
 - Keep the limit at 40 or below. The driver refuses more. That is a normal picture in a
   room, and about a sixth of the vendor's highest step.
-- Let the screen turn off when nobody uses it. For sway that is `swayidle`.
+- Let the screen turn off when nobody uses it. For sway that is `swayidle`. Denial does it itself.
 - Do not let a bright bar stand still for hours.
 
 The touchscreen gets its power from the panel. So it appears after the first picture

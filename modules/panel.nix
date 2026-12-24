@@ -10,6 +10,17 @@
 }:
 let
   cfg = config.hardware.jingpad-a1;
+  light = pkgs.writeShellApplication {
+    name = "jingpad-light";
+    runtimeInputs = [
+      config.systemd.package
+      pkgs.coreutils
+    ];
+    text = ''
+      REST=${toString cfg.panel.maxLevel}
+      ${builtins.readFile ../device/light.sh}
+    '';
+  };
 in
 {
   options.hardware.jingpad-a1.panel.maxLevel = lib.mkOption {
@@ -21,11 +32,13 @@ in
       of this kernel yet. The limit of 40 is the driver's, and a normal picture for a room.
 
       Raise it for the first time by hand, while you look at the panel:
-      `echo 10 > /sys/module/panel_jingpad_lattice/parameters/max_level`.
+      `jingpad-light 10 5` is level 10 for 5 minutes. With this option the panel shines
+      with this level after each start.
     '';
   };
 
   config = lib.mkIf cfg.enable {
+    environment.systemPackages = [ light ];
     # The brightness of the last start must not come back before the limit.
     systemd.services."systemd-backlight@backlight:jingpad-oled".enable = false;
 
@@ -38,7 +51,8 @@ in
       ];
       serviceConfig.Type = "oneshot";
       serviceConfig.RemainAfterExit = true;
-      script = "echo ${toString cfg.panel.maxLevel} > /sys/module/panel_jingpad_lattice/parameters/max_level";
+      # The brightness too: with a dark panel nobody can find the control for it.
+      script = "${lib.getExe light} rest";
       preStop = "echo 0 > /sys/module/panel_jingpad_lattice/parameters/max_level";
     };
     # The person at the tablet sets the brightness, below the limit.

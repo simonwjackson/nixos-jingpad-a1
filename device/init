@@ -99,6 +99,9 @@ system() {
   killall -9 watchdog 2> /dev/null
   [ ! -f /tmp/serial.pid ] || kill "$(cat /tmp/serial.pid)" 2> /dev/null
   umount /config /tmp
+  # NixOS writes what its first steps say into the kernel log, through this link. The kernel
+  # log survives a reset, and nobody can read the screen.
+  ln -s /proc/self/fd /dev/fd
   for dir in dev proc sys; do mount --move /$dir /root/$dir || umount -l /$dir; done
   exec switch_root /root "$profile/init"
 }

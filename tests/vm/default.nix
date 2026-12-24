@@ -86,7 +86,7 @@ pkgs.runCommand "check-virtual-tablet"
   ''
     install -m600 ${key}/id id
     timeout 7200 python3 ${./run.py} --rescue ${mainline.rescue} --image ${build.bootImage} --root ${root} \
-      --key id --modules ${modules} --busybox ${tabletPkgs.pkgsStatic.busybox}/bin/busybox \
+      --key id --modules ${modules}/in-order --busybox ${tabletPkgs.pkgsStatic.busybox}/bin/busybox \
       --vm-init ${./vm-init} --f2fs-android ${f2fsAndroid}/bin --f2fs ${pkgs.f2fs-tools}/bin \
       --may-fail ${lib.escapeShellArg (lib.concatStringsSep " " mayFail)}
     mkdir $out

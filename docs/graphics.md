@@ -4,11 +4,12 @@ How a normal Linux compositor draws with the PowerVR GPU of the JingPad A1 and
 shows the picture on its panel. The compositor here is
 [Denial](https://github.com/denialwm/denial).
 
-**State: it ran on the tablet, once, on the vendor's 4.14 kernel** (2026-12-23, 190
-seconds, no GPU fault). A person watched: the picture was clean, the colours were
-right, touch worked, and swiping was slow. The fix for that has not been on the tablet
-yet ("Frame rate"). On the mainline kernel Denial has not been tried; sway has drawn
-there with the same GPU libraries.
+**State: it runs on the tablet with the vendor's 4.14 kernel** (2026-12-23, four trials,
+six minutes together, no GPU fault). A person watched the first one: the picture was clean,
+the colours were right, touch worked, and swiping was slow. Without the shell's glass it
+moves at the panel's rate, 48.9 frames per second ("Frame rate"); nobody has watched that
+yet. On the mainline kernel Denial has not been tried; sway has drawn there with the same
+GPU libraries.
 
 ## The problem
 
@@ -151,43 +152,95 @@ Do not set `DENIAL_RENDER_AHEAD=1`: it asks for four buffers.
 A region of 96 MiB in the mainline device tree would make the patch unnecessary there.
 That is not tried, and the display driver checks the addresses, so it must change too.
 
+## Settings for this tablet
+
+`pkgs/gpu/denial/settings.json`: no glass, and panels that nothing shows through. Install
+it as the system's defaults. A user can still change each value in Denial's Settings.
+
+```nix
+environment.etc."xdg/denial/settings.json" = {
+  source = "${nixos-jingpad-a1}/pkgs/gpu/denial/settings.json";
+  mode = "0444";
+};
+```
+
+`mode` is needed: it makes NixOS copy the file. Without it the file is a link, and Denial
+does not read a link ("refusing non-regular settings file" in its log).
+
+| Setting | Value | Why |
+|---|---|---|
+| `appearance.transparencyMode` | `off` | the glass costs this GPU two frames of three. `glass`, Denial's default, turns it on again |
+| `appearance.panelOpacity` | `1.0` | with Denial's default of 0.5 and no blur, the clock and the icons of the home screen show through the notification shade. An opaque panel is also the cheapest one: nothing to blur |
+
+`tests/gpu/shade.nix` looks at both halves of the shade. In the trial, `--glass` turns the
+glass on.
+
 ## Frame rate
 
-On the tablet Denial showed a frame every 40.3 ms while the shell moved: every second
-refresh of the 49.57 Hz panel. The cause is the pool of two buffers.
+Three trials of 60 s on the tablet, 4.14, with a finger that moves the shell the same way
+each time (`jingpad-denial-trial start --for 60 --swipe`, 2026-12-23):
 
-One buffer is on the screen and the other waits for its flip. Denial's clock ticks in
-that time, finds no buffer, and the frame waits for the next tick. That is too late for
-the next refresh in three cases of four. `draw-when-the-flip-returns-a-buffer.patch`
-starts the frame when the flip gives the buffer back.
+| | Frames per second | From frame to frame | A frame takes | of that, processor | then GPU |
+|---|---|---|---|---|---|
+| A: glass, without the pacing patch | 13.8 | 80.3 ms | 51.7 ms | 12 ms | 42 ms |
+| B: glass, with it | 16.6 | 60.5 ms | 46.9 ms | 10 ms | 39 ms |
+| C: no glass, with it | **48.9** | 20.2 ms | 11.1 ms | 3 ms | 7 ms |
 
-Frames per second while a finger moves the shell, in a virtual machine whose display
-has the vendor driver's traits (`tests/gpu/pacing.nix`):
+The panel shows 49.57 pictures per second. The two parts are medians of their own, so they
+do not add up exactly.
+
+**The glass is the main cost.** Four fifths of its time is the GPU: Denial draws a second,
+full-screen layer with four samples per pixel (104 MB with its depth buffer) and blurs
+what is behind it. Without glass none of that is there.
+
+**Single long frames are rarer and not gone.** In C, 8 of 45 seconds had a frame of more
+than 20 ms, the worst 67 ms. With glass every second had one, the worst 144 ms. Some wait
+for the processor (up to 37 ms) and some for the GPU (up to 48 ms). The cause is not known.
+
+### The pacing patch
+
+`draw-when-the-flip-returns-a-buffer.patch` is for a pool of two buffers. One is on the
+screen and the other waits for its flip. Denial's clock ticks in that time, finds no
+buffer, and the frame waits for the next tick. The patch starts it when the flip gives the
+buffer back.
+
+**What it gives on the tablet without glass is not known**: that trial has not run. With
+glass it gave 13.8 to 16.6. In a virtual machine whose display has the vendor driver's
+traits, without glass (`tests/gpu/pacing.nix`):
 
 | Display | Denial | Frames per second |
 |---|---|---|
 | Two buffers, flips without a time | without the patch | 26.9 |
-| The same | with it | 43.1 |
+| The same | with it | 43 to 47 |
 | Three buffers, flips without a time | without | 47.7 |
 | Two buffers, mainline's flips | without | 35.9 |
 | The same | with | 45.8 |
 | Three buffers, mainline's flips | without | 45.6 |
 
-| Suspect | Verdict |
-|---|---|
-| Two buffers | **The cause.** Verified in the virtual machine: it has the tablet's numbers (40.3 ms, 31 of 60 ticks without a buffer), and a third buffer or the patch ends it |
-| No time in the flip events (`physical_presentations=0`) | Not the cause: three buffers without a time reach 47.7. It makes two buffers worse, because Denial's clock then runs at the mode's 60 Hz and not at the panel's 49.57 |
-| Realtime priorities refused | Not the cause: they are refused in the virtual machine too, in every row |
-| CPU clocks | Not the cause of the 40 ms: a fast computer has them too. They can matter for the next point |
+So the pool of two is what halves the rate there, and not the missing times
+(`physical_presentations=0`), the refused realtime priorities (refused in every row) or a
+slow processor. If the same trial on the tablet without the patch reaches about 45 frames
+too, the patch is not needed and can go.
 
-**Not solved: single frames that take 40 to 216 ms.** Flutter's drawing thread needs
-them, mostly when the whole screen changes, and that is a jerk with any number of
-buffers. The shell's glass is the first suspect, not proven.
-`jingpad-denial-trial start --swipe --no-glass` measures without it.
+### On mainline
 
-On mainline three buffers fit, so the patch matters there only after a switch of the
-virtual terminal. The GPU runs at its lowest clock there and the CPU has no frequency
-scaling, so long frames can be more frequent. Not tried.
+Not tried. There the GPU stays at 384 MHz, its lowest clock, and three buffers fit.
+
+- **Without glass, a normal frame should fit into 20.2 ms.** Inferred: the logs do not have
+  the GPU's clock, but the governor's rule tells it. It goes down whenever the GPU is busy
+  for less than 70 % of the time, and in C it was busy for about 37 %. So C ran at 384 MHz
+  too, and its 7 ms are mainline's. That leaves 13 ms for the processor, which needed 3.
+- If that is wrong and C ran at 800 MHz, the GPU needs up to 15 ms at 384. That still fits
+  with three buffers, because processor and GPU then work at the same time. With two, 1
+  frame in 20 would miss.
+- **The processor's clock is not known there**, because mainline has no frequency scaling
+  for it. A processor four times slower than in C would miss.
+- **With glass it cannot work**: B was busy for about 65 %, so its GPU ran at 768 or 800
+  MHz. At 384 its 39 ms become up to 80.
+
+`jingpad-denial-trial` now prints the GPU's clocks, so the next trial shows which is true.
+
+### A third buffer
 
 A third buffer on 4.14 is possible in theory: `drm_kms_helper.fbdev_emulation=0` on the
 kernel's command line gives the console's buffer back, and the panel then has no text
@@ -227,8 +280,10 @@ without fences. So it cannot work on the vendor's kernel.
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
 | With 64 MiB, the picture comes back after another virtual terminal, and the pool goes 3, 2, 3 | the same with a limit on the display's memory | `vm-small-memory` |
 | Denial starts and goes on with room for two buffers, and without the system calls that the vendor's kernel does not have. A program moves on the screen and the two buffers take turns | the same, with a filter that gives `ENOSYS` | `vm-vendor-kernel` |
+| **On the tablet, 4.14:** 48.9 frames per second without glass, 16.6 with it | three trials with the same finger, nobody watching | "Frame rate" |
+| A shade that can be read, with the settings above | a virtual machine: 1 of 255 steps of the home screen's brightness is left in the shade, 53 with Denial's default | `shade` |
 | **On the tablet, 4.14:** `gpu-path-check` passes all 14 steps, 3.19 ms for a full frame. Denial 0.7.5 shows its first frame within 7 s and runs for 190 s without a GPU fault. Touch works. sway comes back | a trial with a person watching, once | `trial` |
-| The patch for the frame rate | "Frame rate" | `pacing-vendor-kernel`, `pacing-mainline` |
+| The pacing patch doubles the rate with two buffers | a virtual machine | `pacing-vendor-kernel`, `pacing-mainline` |
 | `jingpad-denial-trial` brings sway back when Denial's time is over, and when `gpu-path-check` crashes, when Denial ends, hangs or shows no frame, or when the trial is stopped or killed. After a crash of the kernel the logs are on the disk | a virtual machine with the vendor display's traits and systemd 262 | `trial` |
 | The same trial with arm64 programs: Denial 0.7.5 with our patch, from its first frame to the return of sway | an emulated arm64 machine, once; the first frame took 298 s there | by hand |
 | `gpu-path-check` passes from the first step to the last | the virtual machines | all of them |
@@ -240,10 +295,11 @@ without fences. So it cannot work on the vendor's kernel.
 
 Not proven, because it needs the tablet:
 
-- the frame rate with the patch
+- the frame rate without glass and without the pacing patch
+- how the shell feels under a real finger without glass
 - Denial on the mainline kernel
 - the import of the buffers of client programs into the GPU
-- more than 190 seconds
+- more than 190 seconds at a time
 
 In the virtual machine, `--software` took 39 ms for a frame of the shell, the slowest 50
 ms (5 frames, 4 processors of a computer). The tablet will be slower.
@@ -279,7 +335,7 @@ The logs are in `/var/log/jingpad-denial-trial/last`:
 |---|---|
 | `result` | one line, `PASS` or `FAIL` and why |
 | `path-check.log` | the step that failed, and in the last line the time of a full frame |
-| `trial.log` | the steps, and at the end the frames per second |
+| `trial.log` | the steps, and at the end the frames per second, the time of processor and GPU, and the GPU's clocks |
 | `denial.log`, after a crash `denial-first.log` | the lines below |
 | `first.png`, `end.png` | the screen, from Denial itself |
 | `before.txt`, `free.txt`, `first.txt`, `end.txt`, `after.txt` | what the kernel says about the display, its memory and the GPU. `HWR Event Count` must stay 0 |
@@ -308,7 +364,7 @@ What `denial.log` must have, in this order:
 | `atomic TEST_ONLY accepted` | the display driver takes the buffer | the display driver refuses the shape, the layout or the address. `kernel.log` with `drm.debug=0x14` says which |
 | `created hardware shared GLES context role="Flutter raster"` | contexts work | |
 | `started Rust Flutter embedder` | the shell runs | |
-| ` presentations=` above 0 | a frame was on the display | fences: `could not export the required Flutter native fence` |
+| `source="drm_feedback"` | a frame was on the display | fences: `could not export the required Flutter native fence` |
 
 | Likely failure, most likely first | Next step |
 |---|---|
@@ -316,7 +372,7 @@ What `denial.log` must have, in this order:
 | the 4.14 display driver refuses Denial's first commit | the same trial on mainline, whose driver we know better |
 | the picture is there, and wrong or torn | `--flutter-offscreen-blit` for `deniald`: Flutter draws into the GPU's own memory first |
 | programs show nothing | their buffers do not import. `LIBGL_ALWAYS_SOFTWARE=1` for the program uses shared memory |
-| frames are slow | `denial.log` has the times. The clock is at its lowest step on mainline |
+| frames are slow | the end of `trial.log`: is the time in the processor or in the GPU, and at which clock? Is the glass off? |
 
 After a `PASS`, one at a time: a touch; the screen off and on; a program; and 30
 minutes (`--for 1800`) with a look at `HWR Event Count`. Another virtual terminal and

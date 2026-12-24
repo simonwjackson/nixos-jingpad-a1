@@ -25,7 +25,7 @@ a restart. **Nobody has started this kernel on a tablet that was off.**
 | --- | --- | --- |
 | Internal storage (UFS) | Root for all runs. Writable root over several starts, with the f2fs around it unchanged | Speed at full load |
 | Display (RM69380 OLED, 1512x2072) | 49.57 pictures per second, no lost picture in the checks. Off and on again works | **Nobody has looked at it.** The backlight was at 0 in every run |
-| GPU (PowerVR GM9446) | OpenGL ES 3.2 and Vulkan through the vendor's libraries. sway has drawn with it on this tablet, at full rate. 384 MHz | Denial through this repository's packages: it has run on the vendor's 4.14 kernel and not on this one ([graphics](graphics.md#what-is-proven)) |
+| GPU (PowerVR GM9446) | OpenGL ES 3.2 and Vulkan through the vendor's libraries. sway has drawn with it on this tablet, at full rate. 384 MHz | Denial through this repository's packages. On the vendor's 4.14 kernel it shows 48.9 pictures per second without its glass effect and 16.6 with it. On this kernel it has not been tried; without glass it should fit ([graphics](graphics.md#on-mainline)) |
 | Wi-Fi (SC2355) | 591 Mbit/s down, 552 up at 5 GHz. One hour without a break | An access point that changes its keys. Roaming |
 | Bluetooth | Scan and Wi-Fi at the same time | Headphones, keyboards |
 | Touchscreen and pen (Elan) | Found, with all seven inputs in sway | **No finger has touched it with this kernel** |

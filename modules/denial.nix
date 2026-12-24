@@ -24,6 +24,9 @@ let
     }:$PATH
     # Programs draw with Mesa on the processor. The GPU's libraries do not listen to this.
     export LIBGL_ALWAYS_SOFTWARE=1
+    # Every GPUI program (Denial's Settings) looks for a Vulkan GPU first and loads each of
+    # Mesa's Vulkan drivers for it, some more than once. None of them is for this GPU.
+    export VK_LOADER_DRIVERS_DISABLE='*'
     if systemctl is-active --quiet jingpad-gpu.service; then
       exec jingpad-gpu-run denial-session --no-xwayland
     fi
@@ -100,6 +103,11 @@ in
         XDG_SESSION_TYPE = "wayland";
         XDG_CURRENT_DESKTOP = "Denial";
         DENIAL_SHELL_PROFILE = "mobile";
+        # The shell draws on the four fast processors (A75), the background work on the
+        # slow ones (A55). Denial finds them itself when the kernel knows how fast each is
+        # (boot.nix, deviceTreeNumbers), and that is new.
+        DENIAL_BIG_CPUS = "4-7";
+        DENIAL_LITTLE_CPUS = "0-3";
       };
       serviceConfig = {
         User = cfg.user;
@@ -127,8 +135,9 @@ in
         RestartMaxDelaySec = 60;
       };
     };
-    # Without a keyboard nobody can use a prompt there, and it would take the terminal.
-    systemd.services."getty@tty1".enable = false;
+    # No prompt there, not at the start and not after a switch. This is the name that
+    # getty.target and logind ask for.
+    systemd.services."autovt@tty1".enable = false;
 
     # Copies and not links (mode): Denial does not read a link, and it sees a new copy at once.
     environment.etc."xdg/denial/settings.json" = {
@@ -149,8 +158,9 @@ in
       extraPortals = [
         cfg.package
         pkgs.xdg-desktop-portal-gtk
-        pkgs.xdg-desktop-portal-wlr
-      ];
+      ]
+      # Screen sharing. Without PipeWire it ends at once, again and again.
+      ++ lib.optional config.services.pipewire.enable pkgs.xdg-desktop-portal-wlr;
       # Which portal does what.
       configPackages = [ cfg.package ];
     };

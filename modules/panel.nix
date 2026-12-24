@@ -72,6 +72,7 @@ in
         Type = "exec";
         Restart = "on-failure";
         RestartSec = 10;
+        RestartPreventExitStatus = 3;
       };
       script = builtins.readFile ../device/touch.sh;
     };

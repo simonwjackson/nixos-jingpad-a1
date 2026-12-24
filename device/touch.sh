@@ -12,7 +12,7 @@ on='ROC1 D-PHY lock (before panel)'
 off='GPIO rails and supplies inactive'
 if [ ! -e "$bus/devices/$device" ]; then
   echo "<3>this device tree has no touchscreen" >&2
-  exit 1
+  exit 3 # The service does not try again.
 fi
 
 bound() { [ -L "$bus/devices/$device/driver" ]; }

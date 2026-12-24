@@ -72,7 +72,7 @@ for module in (ROOT / "modules").glob("*.nix"):
                 options.add(f"{group}.{name}" if not prefix else f"{prefix}.{name}")
         if not found:
             options.add(prefix)
-options -= {"kernel", "build", "boot.deviceTreeStrings"}
+options -= {"kernel", "build", "boot.deviceTreeStrings", "boot.deviceTreeNumbers"}
 every("docs/scope.md", "option", sorted(options))
 
 tests = (ROOT / "tests/default.nix").read_text()

@@ -13,7 +13,7 @@ let
     build.makeBootImage {
       inherit partition;
       inherit (config.boot) kernelParams;
-      deviceTreeStrings = cfg.boot.deviceTreeStrings;
+      inherit (cfg.boot) deviceTreeStrings deviceTreeNumbers;
     };
   writeBootImage = pkgs.writeShellApplication {
     name = "jingpad-write-boot-image";
@@ -51,6 +51,30 @@ in
       default = [ ];
       internal = true;
       description = "Texts to set in the device tree of the image: [ path property text ].";
+    };
+    deviceTreeNumbers = lib.mkOption {
+      type = lib.types.listOf (lib.types.listOf lib.types.str);
+      # How fast each processor is, in the vendor's numbers: four A55 and four A75. Without
+      # them Linux takes all eight for equal, and a program that needs a whole processor can
+      # stay on a slow one, which needs 3.3 times as long (measured). Here and not in the
+      # kernel's own files, so that the kernel stays the one that ran on the tablet. Move it
+      # there with the next kernel.
+      default = lib.concatLists (
+        lib.genList (n: [
+          [
+            "/cpus/cpu@${if n == 0 then "0" else "${toString n}00"}"
+            "capacity-dmips-mhz"
+            "544"
+          ]
+          [
+            "/cpus/cpu@${toString (n + 4)}00"
+            "capacity-dmips-mhz"
+            "1024"
+          ]
+        ]) 4
+      );
+      internal = true;
+      description = "Numbers to set in the device tree of the image: [ path property number ].";
     };
   };
 

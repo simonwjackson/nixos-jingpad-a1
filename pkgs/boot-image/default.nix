@@ -12,6 +12,8 @@
   partition ? "recovery",
   # Properties to change in the device tree: [ [ "/path" "property" "value" ] ... ].
   deviceTreeStrings ? [ ],
+  # The same for numbers of 32 bits: [ [ "/path" "property" "544" ] ... ].
+  deviceTreeNumbers ? [ ],
 }:
 let
   inherit (pkgs) lib;
@@ -55,6 +57,9 @@ pkgs.runCommand "jingpad-a1-${partition}.img"
     ${lib.concatMapStringsSep "\n" (
       change: "fdtput -t s dtb ${lib.escapeShellArgs change}"
     ) deviceTreeStrings}
+    ${lib.concatMapStringsSep "\n" (
+      change: "fdtput -t u dtb ${lib.escapeShellArgs change}"
+    ) deviceTreeNumbers}
     mkbootimg --header_version 2 --pagesize 2048 --base 0 \
       --kernel_offset 0x00008000 --ramdisk_offset 0x05400000 \
       --second_offset 0x00f00000 --tags_offset 0x00000100 --dtb_offset 0x01f00000 \

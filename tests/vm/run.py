@@ -35,6 +35,9 @@ PARTITIONS = {
 MONITOR = "console=ttyAMA0"
 # How long one command of the rescue may take. The installation is the longest.
 COMMAND_SECONDS = 4 * 3600
+# How long the rescue or NixOS may take until it answers. On a loaded computer NixOS needed 25
+# minutes. A tablet that restarts by itself in this time ends the check at once.
+START_SECONDS = 2 * 3600
 # How long a machine may take to end after it was asked to.
 END_SECONDS = 1800
 
@@ -225,7 +228,7 @@ def fsck(a, disk):
 
 def first_start(a, disk, untouched):
     with Machine(a, a.rescue, "rescue") as m:
-        m.jingpad("wait", "--seconds", 600)
+        m.jingpad("wait", "--seconds", START_SECONDS)
         assert m.has("removed the command boot-recovery from misc")
         print(m.jingpad("info"))
         # Every other partition refuses a write, and userdata too until the installation.
@@ -282,7 +285,7 @@ def end_by_the_trial(m):
 
 
 def look_at_nixos(m, first):
-    m.ssh("true", wait=1500)
+    m.ssh("true", wait=START_SECONDS)
     print(f"{m.name}: SSH over the USB network after {int(time.monotonic() - m.start)} seconds", flush=True)
     keep_running(m)
     m.ssh("systemctl is-system-running --wait; systemctl --failed --no-legend --plain", check=False)
@@ -329,16 +332,16 @@ def later_starts(a, disk):
         m.ssh("touch /var/lib/jingpad/start-attempt; sync; systemctl reboot", check=False)
         m.ended(END_SECONDS)
     with Machine(a, image, "after-a-hang") as m:
-        m.jingpad("wait", "--seconds", 600)
+        m.jingpad("wait", "--seconds", START_SECONDS)
         assert m.has("did not reach SSH")
         m.jingpad("start")
-        m.ssh("cat /root/mark", wait=1500)
+        m.ssh("cat /root/mark", wait=START_SECONDS)
         end_by_the_trial(m)
 
 
 def remove(a, disk):
     with Machine(a, a.rescue, "remove") as m:
-        m.jingpad("wait", "--seconds", 600)
+        m.jingpad("wait", "--seconds", START_SECONDS)
         m.jingpad("remove")
         assert "root none" in m.jingpad("info")
         assert "will not" not in m.jingpad("android")

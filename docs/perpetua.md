@@ -142,7 +142,8 @@ vendor's system. The image of this repository has the same kernel and the same t
 for byte.
 
 A later run after a hand-over was about one hour of Denial as the session: no fault of the GPU,
-Wi-Fi connected to the end, up to 35 °C in the battery.
+Wi-Fi connected to the end, and the battery at 27.0 °C at most. That is converted by hand,
+because [the kernel's own number is wrong](hardware.md#charging).
 
 ### The first start by the bootloader
 
@@ -166,7 +167,8 @@ kernel had already lost its first messages. A repair passed in the virtual table
 tried on the tablet, and it is not in this version.**
 
 **The battery.** After a hand-over it goes down too: from 100 to 92 % in one hour, with the cable
-in and the charger's `online` at 1. Nothing here controls the charging
+in and the charger's `online` at 1. There the charger stops after about 45 seconds, so nothing
+keeps the battery from going on to empty. Nothing here controls the charging
 ([hardware](hardware.md#charging)).
 
 So keep this kernel out of `boot`. From there it would start each time, with no Wi-Fi, and

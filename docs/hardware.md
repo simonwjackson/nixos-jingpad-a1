@@ -31,7 +31,7 @@ a restart. **Nobody has started this kernel on a tablet that was off.**
 | Touchscreen and pen (Elan) | Found, with all seven inputs in sway | **No finger has touched it with this kernel** |
 | Buttons, cover and dock switches | Registered | A press |
 | Vibration | Registered | Whether it is felt |
-| Battery gauge | Plausible values, 31 to 33 °C | |
+| Battery gauge | Plausible values for the voltage, the current and the level | **Its `temp` is not a temperature** ([charging](#charging)) |
 | Charger | Read only: cable, state, limit | Who decides about the charging. A full charge with this kernel |
 | PMIC watchdog | systemd fed it for 30 minutes. A stopped system was reset | |
 | Restart | Many times | |
@@ -71,17 +71,18 @@ facts come from the code of the vendor's kernel and of the bootloader, except wh
 | The bootloader, at **each** start with a cable, not only in its charging picture | Charging on. 1 A into the battery and at most 3 A from the cable at a charger that it knows, else 450 mA and 500 mA. The chip's own timer that would end the charging: off. **It never sets the voltage** |
 | The chip | It ends the charging by itself when the voltage is there and the current is small, and after 10 hours. It has limits for too much voltage and for its own temperature |
 
-So after a clean restart out of the vendor's kernel (inferred, because the charger hangs on
-the battery and a reset of the tablet does not reach it):
+So after a clean end of the vendor's kernel, **the battery does not charge above about 3.8 V,
+some 35 to 40 %**, also with a cable. It goes down, about 8 % in an hour (measured after a
+kexec: 630 mA out of the battery with the cable in). What comes then depends on the start:
 
-- **above about 3.8 V, some 35 to 40 %, the battery does not charge**, also with a cable. It
-  goes down to there, about 8 % in an hour (measured after a kexec: 630 mA out of the battery
-  with the cable in),
-- and there the charger should hold it.
+| Start | Below about 3.8 V |
+| --- | --- |
+| By the bootloader | The charger should hold the battery there (inferred: the charger hangs on the battery, so a reset of the tablet does not reach the voltage in it) |
+| By a handover | **Nothing holds it. The battery can go down to empty with the cable in** (inferred). The charger says `Charging` at first, and `Not charging` from about 45 seconds after the start on (measured). Very likely its own watchdog stops it: the vendor's kernel switches that on and feeds it, and this kernel does not. The bootloader switches it off |
 
 After a start that followed a crash or a hard reset of the vendor's kernel, its last voltage is
 still there (4.35 V in its table), and then the battery should charge to it. Nobody watches its
-temperature then: the vendor's kernel did that, and this one only reads it.
+temperature then: the vendor's kernel did that, and this one cannot even read it (below).
 
 Look for yourself, some minutes after the start:
 
@@ -94,8 +95,25 @@ grep . /sys/class/power_supply/{sc2703_charger/{online,status,input_current_limi
 | `input_current_limit` 3000000 or 500000 | the bootloader has set the charger up in this start: a charger, or another port. Any other value is from before |
 | `current_now` above 0 | the battery charges |
 | `current_now` below 0, `online` 1, `voltage_now` above 3800000 | the first case above: the cable is in, and the battery still goes down |
-| `status` | `Charging` only says that the chip is on. It says so also when no current goes into the battery |
-| `temp` | tenths of a degree. The vendor's kernel charges less above 45 °C and not at all from 60 °C on |
+| `status` | `Charging` only says that the chip is on. It says so also when no current goes into the battery. `Not charging` after a handover: the chip is off |
+| `temp` | **not a temperature.** See below |
+
+**The number in `temp` is the voltage of the sensor in millivolts, and it falls when the battery
+gets warm.** The driver in Linux hands it on as if it were tenths of a degree. The vendor's
+kernel converts it with a table of this board (`voltage-temp-table`), and our driver does not do
+that yet. Two pairs from the tablet, with the vendor's kernel a minute later: 348 at 22.6 °C, and
+336 at 23.5 °C.
+
+| `temp` | Looks like | Is, with the vendor's table |
+| --- | --- | --- |
+| 348 | 34.8 °C | 21.9 °C |
+| 310 | 31.0 °C | 25.6 °C |
+| 169 | 16.9 °C | 45 °C. From here on the vendor's kernel charges less |
+| 108 | 10.8 °C | 60 °C. From here on it does not charge |
+
+So **nobody can use this number as a limit for the temperature** until the driver converts it: a
+limit like "stop above 450" never stops anything. What reads it from the kernel is wrong too:
+`upower`, `sensors`, and the battery's temperature in Denial.
 
 ## Tell us
 

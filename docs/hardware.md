@@ -51,13 +51,51 @@ a restart. **Nobody has started this kernel on a tablet that was off.**
 
 | Part | Why |
 | --- | --- |
-| Control of the charging | Two charger chips and the policy of the vendor's kernel. The gauge said "charging" with this kernel, on what the vendor's kernel had set |
+| Control of the charging | Two charger chips and the policy of the vendor's kernel ([charging](#charging)) |
 | CPU frequency scaling | No driver for the controller that changes the CPU voltage |
 | Cameras | No driver for the camera interface, and no driver for the rear sensor |
 | 5G modem, phone, GPS | The modem has its own processors and firmware. Nobody has looked |
 | Fingerprint reader | The trusted OS owns it |
 | Picture over USB-C | No path in the hardware was found |
 | 60 Hz | The panel runs at 49.57 Hz, as with Android. Faster timings did not reach the glass |
+
+## Charging
+
+Linux sets nothing in the charger (an SC2703). It keeps what somebody set before. These
+facts come from the code of the vendor's kernel and of the bootloader, except where it says
+"measured".
+
+| Who | What it leaves in the charger |
+| --- | --- |
+| The vendor's kernel, at each restart, power off and kexec | The voltage that the battery is charged to: 3.8 V, the lowest there is. The rest stays |
+| The bootloader, at **each** start with a cable, not only in its charging picture | Charging on. 1 A into the battery and at most 3 A from the cable at a charger that it knows, else 450 mA and 500 mA. The chip's own timer that would end the charging: off. **It never sets the voltage** |
+| The chip | It ends the charging by itself when the voltage is there and the current is small, and after 10 hours. It has limits for too much voltage and for its own temperature |
+
+So after a clean restart out of the vendor's kernel (inferred, because the charger hangs on
+the battery and a reset of the tablet does not reach it):
+
+- **above about 3.8 V, some 35 to 40 %, the battery does not charge**, also with a cable. It
+  goes down to there, about 8 % in an hour (measured after a kexec: 630 mA out of the battery
+  with the cable in),
+- and there the charger should hold it.
+
+After a start that followed a crash or a hard reset of the vendor's kernel, its last voltage is
+still there (4.35 V in its table), and then the battery should charge to it. Nobody watches its
+temperature then: the vendor's kernel did that, and this one only reads it.
+
+Look for yourself, some minutes after the start:
+
+```sh
+grep . /sys/class/power_supply/{sc2703_charger/{online,status,input_current_limit},sc27xx-fgu/{status,voltage_now,current_now,temp}}
+```
+
+| Value | Means |
+| --- | --- |
+| `input_current_limit` 3000000 or 500000 | the bootloader has set the charger up in this start: a charger, or another port. Any other value is from before |
+| `current_now` above 0 | the battery charges |
+| `current_now` below 0, `online` 1, `voltage_now` above 3800000 | the first case above: the cable is in, and the battery still goes down |
+| `status` | `Charging` only says that the chip is on. It says so also when no current goes into the battery |
+| `temp` | tenths of a degree. The vendor's kernel charges less above 45 °C and not at all from 60 °C on |
 
 ## Tell us
 

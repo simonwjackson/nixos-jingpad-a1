@@ -95,7 +95,8 @@ Rules for the panel:
 - Let the screen turn off when nobody uses it. For sway that is `swayidle`. Denial does it itself.
 - Do not let a bright bar stand still for hours.
 
-The touchscreen gets its power from the panel. So it appears after the first picture
+The touchscreen gets its power from the panel. So `jingpad-touch.service` binds its driver
+after the first picture and after each wake of the panel, one or two seconds later
 (`journalctl -u jingpad-touch`).
 
 ## NixOS starts and something is missing

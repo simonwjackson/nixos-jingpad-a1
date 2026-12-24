@@ -37,6 +37,7 @@ nix fmt
 | `tools` | the program `jingpad` with an `adb`, a rescue and a ROM made of files | |
 | `boot-image` | a good boot image passes `check.py`, and 18 damaged ones do not | |
 | `write-boot-image` | the program on the tablet that writes one, with partitions made of files | |
+| `touch` | the touchscreen gets its driver again at each new power of the panel | |
 | `ssh-login` | the root image sees each system that nobody can log in to | |
 | `rotate` | the program that turns the picture | |
 | `wcn-logic` | the rings, frames and owners of the Wi-Fi driver, without hardware | |

@@ -62,12 +62,17 @@ in
 
     # The touch controller gets its power with the panel.
     systemd.services.jingpad-touch = {
-      description = "Start the touchscreen after the first picture";
+      description = "Bind the touchscreen's driver each time the panel gets its power";
       wantedBy = [ "multi-user.target" ];
-      after = [ "display-manager.service" ];
-      path = [ pkgs.util-linux ];
-      serviceConfig.Type = "exec";
-      serviceConfig.RemainAfterExit = true;
+      path = [
+        pkgs.gnugrep
+        pkgs.util-linux
+      ];
+      serviceConfig = {
+        Type = "exec";
+        Restart = "on-failure";
+        RestartSec = 10;
+      };
       script = builtins.readFile ../device/touch.sh;
     };
   };

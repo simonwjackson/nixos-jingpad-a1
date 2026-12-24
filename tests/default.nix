@@ -79,6 +79,11 @@ in
           WRITE=$PWD/write GOOD=${goodImage} bash ${./write-boot-image.sh} | tee $out
         '';
 
+    # The touchscreen gets its driver again at each new power of the panel.
+    touch = pkgs.runCommand "check-touch" { } ''
+      TOUCH=${../device/touch.sh} timeout 120 bash ${./touch.sh} | tee $out
+    '';
+
     # Shell and Python: syntax, and the rules for programs that write.
     scripts =
       python "scripts"

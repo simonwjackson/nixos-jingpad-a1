@@ -30,6 +30,7 @@ in
     ./audio.nix
     ./installer.nix
     ./gpu.nix
+    ./denial.nix
   ];
 
   options.hardware.jingpad-a1 = {

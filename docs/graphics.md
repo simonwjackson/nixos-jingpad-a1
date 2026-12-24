@@ -152,10 +152,40 @@ Do not set `DENIAL_RENDER_AHEAD=1`: it asks for four buffers.
 A region of 96 MiB in the mainline device tree would make the patch unnecessary there.
 That is not tried, and the display driver checks the addresses, so it must change too.
 
+## The session
+
+```nix
+hardware.jingpad-a1.denial = {
+  enable = true;
+  user = "alice";
+};
+```
+
+Denial then starts with the tablet, on tty1, for that user and without a password.
+
+| What | How, and why |
+|---|---|
+| The start | `jingpad-denial.service` makes a login of its own (`PAMName`), as the trial does. So it works with every login shell, and `systemctl restart jingpad-denial` brings it back |
+| The GPU | through `jingpad-gpu-run`, after `jingpad-gpu.service`. When that one failed, Denial draws on the processor. That is slow, and the journal says so |
+| Its programs | draw on the processor (`LIBGL_ALWAYS_SOFTWARE`). X11 programs do not start: Xwayland is off, because nobody has tried it here |
+| Settings | the ones [below](#settings-for-this-tablet), as the system's defaults in `/etc/xdg/denial/settings.json`. Yours go into `denial.settings` |
+| Sleep | none. Nobody has seen this tablet wake up. So Denial does not ask for it, `systemd` refuses it, and `logind` ignores the cover and the power key |
+| The power key | turns the panel off and on. That is Denial's own setting |
+| Another Denial | `denial.package`. Its compositor needs the two patches in `pkgs/gpu/denial`, which apply to 0.7.5 and 0.7.7 |
+| A try without a new system | lines `NAME=VALUE` in `/var/lib/jingpad/denial.env`, then `systemctl restart jingpad-denial` |
+
+Denial as a session has not run on the tablet yet. The same programs have, in the trials.
+
+**Why defaults and not a copy into the home directory at the first start:** Denial writes only
+what the user changed into `~/.config/denial/settings.json`, and takes the rest from the
+system's file. So both can change, and a better default reaches everybody who did not choose
+something else.
+
 ## Settings for this tablet
 
-`pkgs/gpu/denial/settings.json`: no glass, and panels that nothing shows through. Install
-it as the system's defaults. A user can still change each value in Denial's Settings.
+`pkgs/gpu/denial/settings.json`: no glass, panels that nothing shows through, and no sleep.
+`denial.enable` installs it as the system's defaults. For a session of your own, do it like
+this. A user can still change each value in Denial's Settings.
 
 ```nix
 environment.etc."xdg/denial/settings.json" = {
@@ -170,6 +200,8 @@ does not read a link ("refusing non-regular settings file" in its log).
 | Setting | Value | Why |
 |---|---|---|
 | `appearance.transparencyMode` | `off` | the glass costs this GPU two frames of three. `glass`, Denial's default, turns it on again |
+| `power.powerButtonAction` | `dpms` | the power key turns the panel off and on. It does not end a sleep |
+| `power.idleSuspendEnabled` | `false` | no sleep |
 | `appearance.panelOpacity` | `1.0` | with Denial's default of 0.5 and no blur, the clock and the icons of the home screen show through the notification shade. An opaque panel is also the cheapest one: nothing to blur |
 
 `tests/gpu/shade.nix` looks at both halves of the shade. In the trial, `--glass` turns the

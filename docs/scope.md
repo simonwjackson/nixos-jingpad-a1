@@ -1,7 +1,8 @@
 # What the module does, and what it leaves to you
 
 `hardware.jingpad-a1.enable = true` gives a system that starts on the tablet and that
-you can reach over the USB cable. It does not choose a desktop, users or a network.
+you can reach over the USB cable. It does not choose users or a network, and a desktop only
+when you turn on `denial.enable`.
 
 ## In the module
 
@@ -9,7 +10,7 @@ you can reach over the USB cable. It does not choose a desktop, users or a netwo
 | --- | --- | --- |
 | Kernel | Linux 7.3.6 or linux-perpetua, cross-built on x86_64 | `default.nix` |
 | Boot | the boot image, the root from the ramdisk, no initrd of NixOS, a hint when a new boot image is needed | `boot.nix` |
-| Watchdog | systemd feeds the PMIC watchdog. A restart after 30 minutes, unless you stop it | `watchdog.nix` |
+| Watchdog | systemd feeds the PMIC watchdog. A restart after 30 minutes, unless you stop it ([boot-chain](boot-chain.md#the-time-bomb-and-the-watchdog)) | `watchdog.nix` |
 | USB cable | a network card with a fixed address and DHCP, and a serial port | `usb-gadget.nix` |
 | SSH | on, and without waiting for the network | `ssh.nix` |
 | Firmware | the files of the stock system, taken from the tablet's own partitions | `firmware.nix` |
@@ -18,6 +19,7 @@ you can reach over the USB cable. It does not choose a desktop, users or a netwo
 | Sensors | the sensors and the turning picture, after a handover only | `sensors.nix` |
 | Sound | the test card of the kernel variant `audio` | `audio.nix` |
 | Graphics | the GPU driver and the vendor's libraries ([graphics](graphics.md)) | `gpu.nix` |
+| Session | the compositor Denial for one user, and no way into sleep ([graphics](graphics.md#the-session)) | `denial.nix` |
 | Root image | what `jingpad install` writes | `installer.nix` |
 
 ## Options
@@ -34,10 +36,14 @@ All are under `hardware.jingpad-a1`.
 | `trial.minutes` | `30` | how long that is |
 | `usbGadget.enable` | `true` | the network and the serial port on the USB cable |
 | `usbGadget.serialLogin` | `false` | a login prompt with a password on the serial port |
-| `panel.maxLevel` | `0` | the highest brightness, 0 to 40. 0 is dark ([recovery](recovery.md#the-screen)) |
+| `panel.maxLevel` | `0` | the highest brightness, 0 to 40, and the one after a start. 0 is dark ([recovery](recovery.md#the-screen)) |
 | `wireless.enable` | `true` | Wi-Fi and Bluetooth |
 | `gpu.enable` | `false` | the PowerVR GPU for a compositor, with the vendor's libraries ([graphics](graphics.md)) |
 | `gpu.androidFiles` | `"/var/lib/jingpad/android"` | the directory on the tablet for those libraries. The first start fills it from the partition `super` |
+| `denial.enable` | `false` | Denial on the panel from the start of the tablet on ([graphics](graphics.md#the-session)) |
+| `denial.user` | | who is logged in there, without a password |
+| `denial.package` | Denial 0.7.7 with two patches | your own Denial. It needs the same patches |
+| `denial.settings` | no glass, no sleep | the defaults of Denial's settings. The user's own ones win |
 | `sensorHub.enable` | `false` | the sensors, after a handover from the vendor's kernel |
 | `sensorHub.rotateSwayOf` | `null` | the user whose sway picture turns with the tablet |
 

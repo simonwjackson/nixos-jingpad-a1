@@ -9,6 +9,9 @@
     wireless.enable = false;
     gpu.enable = true;
     gpu.androidFiles = "/var/lib/other";
+    denial.enable = true;
+    denial.user = "nixos";
+    denial.settings.power.idleDpmsTimeoutSeconds = 120;
     sensorHub.enable = true;
     sensorHub.rotateSwayOf = "nixos";
   };

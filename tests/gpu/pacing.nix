@@ -81,7 +81,7 @@ pkgs.testers.runNixOSTest {
       environment.loginShellInit = ''if [ "$(tty)" = /dev/tty1 ]; then exec ${session}; fi'';
       environment.systemPackages = [
         pkgs.xwayland
-        (pkgs.python3.withPackages (p: [ p.evdev ]))
+        (pkgs.callPackage ../../pkgs/gpu/trial/swipe.nix { })
       ];
       systemd.packages = [ denial ];
       services.dbus.packages = [ denial ];
@@ -92,7 +92,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("grep -q 'allocated by = deniald' /sys/kernel/debug/dri/vkms/framebuffer", timeout=120)
     print(machine.succeed("cat /sys/kernel/debug/dri/vkms/framebuffer | grep -E 'framebuffer|allocated|size=' ; grep . /sys/module/vkms/parameters/*"))
     machine.sleep(10)
-    machine.succeed("python3 ${./swipe.py} 20")
+    machine.succeed("jingpad-swipe 20")
     journal = machine.succeed("journalctl -b --no-pager -o cat -t deniald")
     machine.succeed("journalctl -b --no-pager -o short-monotonic -t deniald > /tmp/deniald.log")
     machine.copy_from_machine("/tmp/deniald.log")

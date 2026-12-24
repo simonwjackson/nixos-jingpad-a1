@@ -3,6 +3,8 @@
   lib,
   writeShellApplication,
   writeShellScript,
+  writeText,
+  callPackage,
   coreutils,
   findutils,
   gawk,
@@ -42,6 +44,7 @@ writeShellApplication {
     kbd
     path-check
     procps
+    (callPackage ./swipe.nix { })
     util-linux
   ];
   text =
@@ -50,6 +53,7 @@ writeShellApplication {
         "@denial@"
         "@wrapper@"
         "@settings@"
+        "@settingsNoGlass@"
         "@outputs@"
         "@session@"
         "@path@"
@@ -58,6 +62,9 @@ writeShellApplication {
         "${denial}"
         "${lib.getExe run}"
         "${./settings.json}"
+        "${writeText "settings-no-glass.json" (
+          builtins.toJSON (lib.importJSON ./settings.json // { appearance.transparencyMode = "off"; })
+        )}"
         "${outputs}"
         "${session}"
         # denial-session looks for Xwayland also when it does not start it.

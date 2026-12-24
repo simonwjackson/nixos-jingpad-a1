@@ -16,7 +16,7 @@ exec 8<> "$i2c/drivers/i2c_hid_of_elan/bind" 9<> "$i2c/drivers/i2c_hid_of_elan/u
 done) &
 (while read -r _ <&9; do rm -f "$i2c/devices/3-0010/driver"; echo released >> "$work/did"; done) &
 cat > "$work/bin/dmesg" << EOF
-#!/usr/bin/env bash
+#!$BASH
 if [ "\${1:-}" = --follow-new ]; then exec tail -n 0 -f "$log"; fi
 cat "$log"
 EOF

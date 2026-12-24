@@ -4,11 +4,11 @@ How a normal Linux compositor draws with the PowerVR GPU of the JingPad A1 and
 shows the picture on its panel. The compositor here is
 [Denial](https://github.com/denialwm/denial).
 
-**State: it runs on the tablet with the vendor's 4.14 kernel** (2026-12-23, four trials,
-six minutes together, no GPU fault). A person watched the first one: the picture was clean,
-the colours were right, touch worked, and swiping was slow. Without the shell's glass it
-moves at the panel's rate, 48.9 frames per second ("Frame rate"); nobody has watched that
-yet. On the mainline kernel Denial has not been tried; sway has drawn there with the same
+**State: it runs on the tablet with the vendor's 4.14 kernel** (2026-12-23, six trials,
+nine minutes together, no GPU fault). A person watched the first one: the picture was clean,
+the colours were right, touch worked, and swiping was slow. Without the shell's glass and
+with the pacing patch it moves at the panel's rate, 48.9 frames per second ("Frame rate");
+nobody has watched that yet. On the mainline kernel Denial has not been tried; sway has drawn there with the same
 GPU libraries.
 
 ## The problem
@@ -177,7 +177,7 @@ glass on.
 
 ## Frame rate
 
-Three trials of 60 s on the tablet, 4.14, with a finger that moves the shell the same way
+Five trials of 60 s on the tablet, 4.14, with a finger that moves the shell the same way
 each time (`jingpad-denial-trial start --for 60 --swipe`, 2026-12-23):
 
 | | Frames per second | From frame to frame | A frame takes | of that, processor | then GPU |
@@ -185,16 +185,22 @@ each time (`jingpad-denial-trial start --for 60 --swipe`, 2026-12-23):
 | A: glass, without the pacing patch | 13.8 | 80.3 ms | 51.7 ms | 12 ms | 42 ms |
 | B: glass, with it | 16.6 | 60.5 ms | 46.9 ms | 10 ms | 39 ms |
 | C: no glass, with it | **48.9** | 20.2 ms | 11.1 ms | 3 ms | 7 ms |
+| D: as E, without the pacing patch | 28.8 | 40.3 ms | 14.6 ms | 7 ms | 8 ms |
+| E: no glass, an opaque shade, with it | **48.9** | 20.2 ms | 10.5 ms | 3 ms | 7 ms |
+
+D and E have the settings above. C had Denial's default for the shade.
 
 The panel shows 49.57 pictures per second. The two parts are medians of their own, so they
 do not add up exactly.
 
-**The glass is the main cost.** Four fifths of its time is the GPU: Denial draws a second,
+**It takes both: no glass, and the pacing patch.** Either one alone stays below 30 frames.
+
+**The glass is the larger cost.** Four fifths of its time is the GPU: Denial draws a second,
 full-screen layer with four samples per pixel (104 MB with its depth buffer) and blurs
 what is behind it. Without glass none of that is there.
 
 **Single long frames are rarer and not gone.** In C, 8 of 45 seconds had a frame of more
-than 20 ms, the worst 67 ms. With glass every second had one, the worst 144 ms. Some wait
+than 20 ms, the worst 67 ms; in E 7 of 45, the worst 51 ms. With glass every second had one, the worst 144 ms. Some wait
 for the processor (up to 37 ms) and some for the GPU (up to 48 ms). The cause is not known.
 
 ### The pacing patch
@@ -204,9 +210,12 @@ screen and the other waits for its flip. Denial's clock ticks in that time, find
 buffer, and the frame waits for the next tick. The patch starts it when the flip gives the
 buffer back.
 
-**What it gives on the tablet without glass is not known**: that trial has not run. With
-glass it gave 13.8 to 16.6. In a virtual machine whose display has the vendor driver's
-traits, without glass (`tests/gpu/pacing.nix`):
+**On the tablet, without glass, it takes 28.8 frames per second to 48.9** (D and E, which
+differ only in the patch). With glass it gave little, 13.8 to 16.6, because those frames
+are too long anyway. So a pool of two buffers needs the patch.
+
+A virtual machine whose display has the vendor driver's traits shows the same, and why
+(without glass, `tests/gpu/pacing.nix`):
 
 | Display | Denial | Frames per second |
 |---|---|---|
@@ -217,28 +226,23 @@ traits, without glass (`tests/gpu/pacing.nix`):
 | The same | with | 45.8 |
 | Three buffers, mainline's flips | without | 45.6 |
 
-So the pool of two is what halves the rate there, and not the missing times
+So the pool of two is what halves the rate, and not the missing times
 (`physical_presentations=0`), the refused realtime priorities (refused in every row) or a
-slow processor. If the same trial on the tablet without the patch reaches about 45 frames
-too, the patch is not needed and can go.
+slow processor.
 
 ### On mainline
 
 Not tried. There the GPU stays at 384 MHz, its lowest clock, and three buffers fit.
 
-- **Without glass, a normal frame should fit into 20.2 ms.** Inferred: the logs do not have
-  the GPU's clock, but the governor's rule tells it. It goes down whenever the GPU is busy
-  for less than 70 % of the time, and in C it was busy for about 37 %. So C ran at 384 MHz
-  too, and its 7 ms are mainline's. That leaves 13 ms for the processor, which needed 3.
-- If that is wrong and C ran at 800 MHz, the GPU needs up to 15 ms at 384. That still fits
-  with three buffers, because processor and GPU then work at the same time. With two, 1
-  frame in 20 would miss.
+- **Without glass, a normal frame should fit into 20.2 ms.** In E the GPU ran at 384 MHz
+  for the whole trial, the same clock as mainline's, and needed 7 ms. That leaves 13 ms for
+  the processor, which needed 3.
 - **The processor's clock is not known there**, because mainline has no frequency scaling
-  for it. A processor four times slower than in C would miss.
-- **With glass it cannot work**: B was busy for about 65 %, so its GPU ran at 768 or 800
-  MHz. At 384 its 39 ms become up to 80.
-
-`jingpad-denial-trial` now prints the GPU's clocks, so the next trial shows which is true.
+  for it. A processor four times slower than in E would miss.
+- **With glass it should not work.** B needed 39 ms of the GPU on 4.14, where the clock can
+  go up to 800 MHz. B's clock was not logged.
+- Three buffers do not need the pacing patch. After a switch of the virtual terminal
+  Denial has two for a while, and then it helps.
 
 ### A third buffer
 
@@ -280,7 +284,7 @@ without fences. So it cannot work on the vendor's kernel.
 | Denial's real shell draws its home screen through `gbm-dumb`, on another device than the one that shows it, without a copy | virtual machine: `vkms` shows, `vgem` with llvmpipe draws; 1512x2072, linear XR24, with modifiers and fences; the picture is read from the plane | `tests/gpu/vm.nix` |
 | With 64 MiB, the picture comes back after another virtual terminal, and the pool goes 3, 2, 3 | the same with a limit on the display's memory | `vm-small-memory` |
 | Denial starts and goes on with room for two buffers, and without the system calls that the vendor's kernel does not have. A program moves on the screen and the two buffers take turns | the same, with a filter that gives `ENOSYS` | `vm-vendor-kernel` |
-| **On the tablet, 4.14:** 48.9 frames per second without glass, 16.6 with it | three trials with the same finger, nobody watching | "Frame rate" |
+| **On the tablet, 4.14:** 48.9 frames per second without glass and with the pacing patch; 28.8 without the patch, 16.6 with glass. The GPU stays at 384 MHz | five trials with the same finger, nobody watching | "Frame rate" |
 | A shade that can be read, with the settings above | a virtual machine: 1 of 255 steps of the home screen's brightness is left in the shade, 53 with Denial's default | `shade` |
 | **On the tablet, 4.14:** `gpu-path-check` passes all 14 steps, 3.19 ms for a full frame. Denial 0.7.5 shows its first frame within 7 s and runs for 190 s without a GPU fault. Touch works. sway comes back | a trial with a person watching, once | `trial` |
 | The pacing patch doubles the rate with two buffers | a virtual machine | `pacing-vendor-kernel`, `pacing-mainline` |
@@ -295,7 +299,6 @@ without fences. So it cannot work on the vendor's kernel.
 
 Not proven, because it needs the tablet:
 
-- the frame rate without glass and without the pacing patch
 - how the shell feels under a real finger without glass
 - Denial on the mainline kernel
 - the import of the buffers of client programs into the GPU

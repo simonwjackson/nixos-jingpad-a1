@@ -64,7 +64,7 @@ that a person used it. [docs/hardware.md](docs/hardware.md) has the numbers.
 | ✅ Ran after a start by the bootloader, once | Storage (read-only), USB network and serial port, SSH, PMIC watchdog |
 | 🧪 Passes its checks after a handover from the vendor's kernel | Display timing, Wi-Fi, Bluetooth, touchscreen and pen inputs, battery gauge, buttons, writable root |
 | 🧪 The same | GPU: sway has drawn with it on this tablet |
-| 👀 Somebody has used it, on the vendor's 4.14 kernel only | GPU and touchscreen: [Denial](https://github.com/denialwm/denial) through this repository's packages, for three minutes. The picture was clean and the colours were right, and swiping was slow. Without the shell's glass effect it now moves at 48.9 pictures per second, measured with nobody watching ([graphics](docs/graphics.md#frame-rate)) |
+| 👀 Somebody has used it, on the vendor's 4.14 kernel only | GPU and touchscreen: [Denial](https://github.com/denialwm/denial) through this repository's packages, for three minutes. The picture was clean and the colours were right, and swiping was slow. Without the shell's glass effect and with a small patch to Denial it now moves at 48.9 pictures per second, measured with nobody watching ([graphics](docs/graphics.md#frame-rate)) |
 | 🧪 The same, and it cannot work without the vendor's kernel yet | Accelerometer, light and proximity sensors, turning the picture |
 | 🔬 In a test kernel of its own | Microphones and silent playback, USB host mode, microSD, test levels of sleep |
 | ❌ Not supported | On the mainline kernel, a picture that somebody has seen. Sound that somebody has heard, control of the charging |

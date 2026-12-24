@@ -8,8 +8,8 @@ shows the picture on its panel. The compositor here is
 nine minutes together, no GPU fault). A person watched the first one: the picture was clean,
 the colours were right, touch worked, and swiping was slow. Without the shell's glass and
 with the pacing patch it moves at the panel's rate, 48.9 frames per second ("Frame rate");
-nobody has watched that yet. On the mainline kernel Denial has not been tried; sway has drawn there with the same
-GPU libraries.
+nobody has watched that yet. With linux-perpetua it moves at 46.7, in one trial with the panel dark
+([On mainline](#on-mainline)).
 
 ## The problem
 
@@ -176,6 +176,9 @@ Denial then starts with the tablet, on tty1, for that user and without a passwor
 
 Denial as a session has not run on the tablet yet. The same programs have, in the trials.
 
+The touchscreen's driver is bound again each time the panel gets its power, one or two seconds
+after the picture ([recovery](recovery.md#the-screen)).
+
 **Why defaults and not a copy into the home directory at the first start:** Denial writes only
 what the user changed into `~/.config/denial/settings.json`, and takes the rest from the
 system's file. So both can change, and a better default reaches everybody who did not choose
@@ -264,13 +267,12 @@ slow processor.
 
 ### On mainline
 
-Not tried. There the GPU stays at 384 MHz, its lowest clock, and three buffers fit.
+One trial with [linux-perpetua](perpetua.md) 7.3.7, the settings and the patches of E, the
+same finger, the panel dark, 102 s (2026-12-24): **46.7 frames per second**, 20.2 ms from
+frame to frame. A frame takes 13.2 ms: 5.3 ms of the processor, then 7.3 ms of the GPU. One in
+20 takes more than 22.2 ms. No GPU fault. The GPU stays at 384 MHz there, its lowest clock,
+and three buffers fit. Not tried with the 7.3.6 kernel.
 
-- **Without glass, a normal frame should fit into 20.2 ms.** In E the GPU ran at 384 MHz
-  for the whole trial, the same clock as mainline's, and needed 7 ms. That leaves 13 ms for
-  the processor, which needed 3.
-- **The processor's clock is not known there**, because mainline has no frequency scaling
-  for it. A processor four times slower than in E would miss.
 - **With glass it should not work.** B needed 39 ms of the GPU on 4.14, where the clock can
   go up to 800 MHz. B's clock was not logged.
 - Three buffers do not need the pacing patch. After a switch of the virtual terminal
@@ -332,7 +334,7 @@ without fences. So it cannot work on the vendor's kernel.
 Not proven, because it needs the tablet:
 
 - how the shell feels under a real finger without glass
-- Denial on the mainline kernel
+- Denial for longer than two minutes on a mainline kernel
 - the import of the buffers of client programs into the GPU
 - more than 190 seconds at a time
 

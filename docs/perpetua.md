@@ -5,8 +5,9 @@ Its version here is 7.3.7, one minor release after the 7.3.6 of the other kernel
 this repository. `pkgs/kernel/perpetua` adds the JingPad A1 to it.
 
 > [!CAUTION]
-> linux-perpetua has not started on this tablet. Everything below that says "checked"
-> was checked without one.
+> linux-perpetua has run on one tablet, on 2026-12-24: by a hand-over from the vendor's
+> kernel, for some minutes at a time, with nobody watching and the panel dark. The bootloader
+> has not started it. Everything below that says "checked" was checked without a tablet.
 
 ## Can it work?
 
@@ -131,12 +132,19 @@ that they start and give up in the same way.
 
 ## What is not proven
 
-**linux-perpetua has never run on the tablet.** In the order of the risk:
+**What ran on the tablet** (2026-12-24, two runs after a hand-over): the root for writing,
+the PMIC watchdog, the display timing at 49.58 Hz with the panel dark, Wi-Fi with an address,
+Bluetooth, the touchscreen's inputs, the buttons, the sensors after the hand-over, the GPU, and
+[Denial](graphics.md#on-mainline) for 102 seconds. The restarts at the end went back to the
+vendor's system. The image of this repository has the same kernel and the same two modules, byte
+for byte.
+
+The rest is not proven. In the order of the risk:
 
 | Risk | Why |
 | --- | --- |
 | USB as a device | It is the way in. The network over USB works in QEMU, but with another controller. On the tablet `drivers/usb/dwc3/gadget.c` differs in about 190 lines: it starts endpoints in another way and has a new recovery from errors. It also prints a few lines with "lavender-trace", which a test of another tablet left in Perpetua. Without USB a test still leaves its log in the memory that survives a reset |
-| Bluetooth | 16 files of the core differ |
+| Bluetooth | 16 files of the core differ. It was powered and saw other devices; no connection was tried |
 | The panel | `drm_panel.c` differs in about 160 lines. The order of the calls and every register write is the same in the virtual tablet. A real picture has nobody seen with either kernel |
 | Timing | 1000 timer ticks per second, not 250 |
 | Memory | Perpetua reserves the regions of the device tree in another order. All reservations are there, in both ways to start |

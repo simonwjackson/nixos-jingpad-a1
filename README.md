@@ -27,7 +27,7 @@ change, and Android can stay on the tablet.
 >   minutes. In those runs the vendor's kernel started first and then handed over to this one.
 > - The tablet's bootloader has started this kernel **once**, in a restart and not from
 >   power off. SSH came up over the USB cable. The screen did not start.
-> - **Nobody has seen a picture.** Every test ran with the backlight off.
+> - **Nobody has seen a picture** of a mainline kernel. Every test ran with the backlight off.
 > - The images that this repository builds have not run on a tablet. The programs that
 >   install NixOS have not either.
 

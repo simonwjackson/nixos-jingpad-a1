@@ -174,7 +174,11 @@ Denial then starts with the tablet, on tty1, for that user and without a passwor
 | Another Denial | `denial.package`. Its compositor needs the two patches in `pkgs/gpu/denial`, which apply to 0.7.5 and 0.7.7 |
 | A try without a new system | lines `NAME=VALUE` in `/var/lib/jingpad/denial.env`, then `systemctl restart jingpad-denial` |
 
-Denial as a session has not run on the tablet yet. The same programs have, in the trials.
+**It has run on the tablet** (2026-12-24, linux-perpetua, after a hand-over, with the panel dark
+and nobody there): Denial started by itself 18 s after the kernel, and pictures taken from it
+show its first-run page, the home screen, a terminal and Settings. The panel went off after 5
+minutes without a touch, and the power key turned it off and on. Nobody has used it with a
+finger.
 
 The touchscreen's driver is bound again each time the panel gets its power, one or two seconds
 after the picture ([recovery](recovery.md#the-screen)).
@@ -183,6 +187,24 @@ after the picture ([recovery](recovery.md#the-screen)).
 what the user changed into `~/.config/denial/settings.json`, and takes the rest from the
 system's file. So both can change, and a better default reaches everybody who did not choose
 something else.
+
+### Speed of the programs
+
+Programs draw on the processor, and that has a price at their start. Mesa compiles their
+shaders on one processor before the first picture. Denial's Settings needed 20 to 50 s for that
+on the tablet, on 2026-12-24.
+
+| What the session does about it | Why |
+|---|---|
+| The device tree of the boot image says how fast each processor is (`boot.nix`) | the four A55 need 3.3 times as long as the four A75 for the same work (measured). Without the numbers Linux takes all eight for equal, and a program can stay on a slow one |
+| `DENIAL_BIG_CPUS`, `DENIAL_LITTLE_CPUS` | the shell itself draws on the fast ones |
+| `VK_LOADER_DRIVERS_DISABLE` | a GPUI program loads each of Mesa's Vulkan drivers to look for a GPU. None is for this one |
+
+Mesa keeps what it has compiled in `~/.cache/mesa_shader_cache`. On another arm64 computer
+Settings needed about 1 s of processor time with an empty cache and 0.3 s with a filled one. A
+new Mesa begins with an empty one. The number of threads (`LP_NUM_THREADS`) changed nothing,
+and with `softpipe` Settings does not start. What the first two rows change on the tablet is not
+measured yet.
 
 ## Settings for this tablet
 

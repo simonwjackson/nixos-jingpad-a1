@@ -91,6 +91,19 @@ the watchdog then too:
 
 They restart the tablet into the partition `boot`.
 
+**A restart can hang too.** When the display driver could not take the panel over, it crashes
+in its own shutdown, and the restart stops there. So once a restart is decided, nothing feeds
+the PMIC's watchdog any more, and it ends the hang:
+
+| Who restarts | What ends a hang |
+| --- | --- |
+| The rescue, also with `jingpad android` | the PMIC, 120 seconds after its last food. So the 5 minutes can become 7 |
+| The start guard, and the trial's last step | they use the kernel's emergency restart, which runs no driver's shutdown |
+| systemd (`systemctl reboot`, the trial's first step) | the PMIC after 2 minutes (`RebootWatchdogSec`). In a trial the kernel is asked after 90 seconds |
+
+The first row ran in the virtual tablet, with a panel that could not be taken over. The others
+are read from the code for this case.
+
 **What these nets do not catch:** a hang before the first words (a wrong device tree), a
 partition with a broken image that the bootloader refuses, and an empty battery.
 

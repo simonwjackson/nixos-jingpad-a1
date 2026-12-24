@@ -24,6 +24,12 @@ let
     ];
     text = builtins.readFile ../device/write-boot-image.sh;
   };
+  # What must run before a start counts.
+  needed =
+    lib.optional config.services.openssh.enable (
+      if config.services.openssh.startWhenNeeded then "sshd.socket" else "sshd.service"
+    )
+    ++ lib.optional cfg.trial.enable "jingpad-trial.service";
 in
 {
   options.hardware.jingpad-a1.boot = {
@@ -89,18 +95,31 @@ in
       noCheck = true;
     };
 
-    # The ramdisk leaves a mark, and this takes it away when SSH answers. With the mark
-    # still there the next start stays in the rescue.
+    # The ramdisk leaves a mark and a guard (../device/functions, arm_start_guard). When SSH
+    # answers, this takes both away. With the mark still there the next start stays in the
+    # rescue, and the guard restarts the tablet after ten minutes.
     systemd.services.jingpad-started = {
       description = "Tell the ramdisk that this start reached SSH";
       wantedBy = [ "multi-user.target" ];
       after = [
         "sshd.service"
         "jingpad-usb.service"
+        "jingpad-trial.service"
       ];
       unitConfig.ConditionPathExists = "/var/lib/jingpad/start-attempt";
       serviceConfig.Type = "oneshot";
-      script = "rm /var/lib/jingpad/start-attempt; sync";
+      path = [
+        config.systemd.package
+        pkgs.procps
+      ];
+      script = ''
+        ${lib.concatMapStrings (unit: ''
+          systemctl is-active --quiet ${unit} || { echo "<3>${unit} does not run" >&2; exit 1; }
+        '') needed}
+        rm /var/lib/jingpad/start-attempt
+        sync
+        pkill -f jingpad-start-guard || echo "there was no start guard"
+      '';
     };
 
     # The first start tells Nix which store paths the image has.

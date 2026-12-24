@@ -90,6 +90,9 @@ system() {
   mkdir -p /root/var/lib/jingpad
   : > $attempt
   sync
+  # The tests give a computer without KVM more time.
+  seconds=$(sed -n 's/.*jingpad\.start-seconds=\([0-9]*\).*/\1/p' /proc/cmdline)
+  arm_start_guard "${seconds:-$START_SECONDS}" || log "nothing ends a start that hangs"
   log "starting $profile"
   killall telnetd tcpsvd udhcpd 2> /dev/null
   # Hard, so that it cannot stop the timer: the deadline must stand until systemd feeds.
@@ -102,7 +105,7 @@ system() {
 
 # Root for the person at the other end of the cable, without a password: whoever can
 # start this image can also write another one.
-rescue() {
+rescue() { # WHY SECONDS
   log "RESCUE: $1"
   udhcpd /etc/udhcpd.conf
   mkdir -p /dev/pts
@@ -124,8 +127,8 @@ rescue() {
     fi
     # Nobody there: go back to what the partition boot has.
     if grep -qx configured /sys/class/udc/*/state 2> /dev/null; then alone=0; else alone=$((alone + 5)); fi
-    if [ $alone -ge "$RESCUE_SECONDS" ]; then
-      log "no computer for $RESCUE_SECONDS seconds: restart"
+    if [ $alone -ge "$2" ]; then
+      log "no computer for $2 seconds: restart"
       sync
       reboot -f
     fi
@@ -139,7 +142,7 @@ clear_recovery_command
 protect
 wait
 if has jingpad.rescue; then
-  rescue "asked for on the command line"
+  rescue "asked for on the command line" "$RESCUE_SECONDS"
 fi
 system once
-rescue "no system started"
+rescue "no system started" "$FAILED_SECONDS"

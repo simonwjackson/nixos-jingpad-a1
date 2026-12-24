@@ -56,6 +56,10 @@ Before it starts NixOS it writes a mark on the root. NixOS takes it away when SS
 If the mark is still there at the next start, the ramdisk stays in the rescue. So a
 system that cannot be reached does not start twice.
 
+It also leaves a process behind, the start guard. That one restarts the tablet ten minutes
+later, unless SSH runs by then and `jingpad-started.service` ends it. It lives in memory, so
+it works with a root that is broken.
+
 The USB network stays up during the change to NixOS. The service `jingpad-usb` only looks
 at it, and makes it again when it is gone.
 
@@ -76,8 +80,16 @@ The bomb was seen to reset the tablet, and systemd was seen to feed it, both aft
 handover from the vendor's kernel. In the one start from U-Boot the kernel armed it, and
 nothing had to go wrong.
 
-`trial.enable` is the third net: 30 minutes after its start NixOS restarts, unless you
-stop `jingpad-trial.service`.
+Two more nets are for a system that runs and that nobody can reach, because systemd feeds
+the watchdog then too:
+
+| Net | Ends | When |
+| --- | --- | --- |
+| The rescue | a start that failed in the ramdisk | after 5 minutes without a computer on the cable (15 when you asked for the rescue) |
+| The start guard | a start that does not get as far as SSH | 10 minutes after the ramdisk |
+| `trial.enable` | every start, unless you stop `jingpad-trial.service` | after 30 minutes. When systemd does not restart the tablet in 90 seconds, the kernel does |
+
+They restart the tablet into the partition `boot`.
 
 **What these nets do not catch:** a hang before the first words (a wrong device tree), a
 partition with a broken image that the bootloader refuses, and an empty battery.

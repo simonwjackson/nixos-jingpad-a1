@@ -6,7 +6,12 @@ USB_ADDRESS=172.16.42.1
 # for the interface.
 USB_HOST_MAC=02:a1:00:00:00:01
 USB_DEVICE_MAC=02:a1:00:00:00:02
+# How long the rescue waits for a computer: when somebody asked for it, and when a system
+# did not start. Then it restarts into what the partition boot has.
 RESCUE_SECONDS=900
+FAILED_SECONDS=300
+# How long a start of the system may take until SSH runs.
+START_SECONDS=600
 IMAGE=/data/jingpad/root.img
 MANIFEST=/data/jingpad/root.extents
 MAP=jingpad-root
@@ -75,6 +80,26 @@ close_root() {
   sync
   umount /root
   unmap_root
+}
+
+# From here on nobody is left to notice that a start hangs: systemd feeds the watchdog also
+# when nothing can be reached. So this process restarts the tablet after a while, unless
+# jingpad-started.service (modules/boot.nix) ends it. It lives in memory of its own, and
+# what it needs is open, because the ramdisk goes away and the root may be broken.
+arm_start_guard() { # SECONDS
+  mkdir -p /keep
+  mount -t tmpfs tmpfs /keep || return 1
+  cp /bin/busybox /keep/busybox
+  # shellcheck disable=SC2016
+  /keep/busybox sh -c 'cd /keep
+    exec 3> /proc/sysrq-trigger 4> /dev/kmsg 0< /dev/null 1>&4 2>&4
+    : > armed
+    ./busybox sleep "$1"
+    echo "<3>jingpad-init: no SSH $1 seconds after the ramdisk. Restart" >&4
+    # Write out what there is, make every filesystem read-only, restart.
+    for key in s u b; do echo $key >&3; ./busybox sleep 3; done' jingpad-start-guard "$1" &
+  for _ in $(seq 50); do [ ! -e /keep/armed ] || return 0; sleep 0.1; done
+  return 1
 }
 
 # The system profile of the root at /root. Its links are absolute inside that root.

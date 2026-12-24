@@ -10,6 +10,7 @@
 }:
 let
   cfg = config.hardware.jingpad-a1;
+  busybox = "${pkgs.pkgsStatic.busybox}/bin/busybox";
 in
 {
   options.hardware.jingpad-a1.trial = {
@@ -45,17 +46,32 @@ in
         '';
       }
       (lib.mkIf cfg.trial.enable {
+        # It must also end a start that hangs somewhere: no unit before it, nothing on the
+        # disk after its first moment, and not even a shutdown stops it.
         systemd.services.jingpad-trial = {
           description = "Restart after ${toString cfg.trial.minutes} minutes, unless somebody stops this";
-          wantedBy = [ "multi-user.target" ];
+          wantedBy = [
+            "sysinit.target"
+            "emergency.target"
+            "rescue.target"
+          ];
           restartIfChanged = false;
-          serviceConfig.Type = "exec";
-          path = [ config.systemd.package ];
-          script = ''
-            echo "The tablet restarts in ${toString cfg.trial.minutes} minutes. To stay: systemctl stop jingpad-trial"
-            sleep ${toString (cfg.trial.minutes * 60)}
-            systemctl reboot
-          '';
+          unitConfig = {
+            DefaultDependencies = false;
+            IgnoreOnIsolate = true;
+            # systemd reads this one in [Unit] only.
+            SurviveFinalKillSignal = true;
+          };
+          serviceConfig = {
+            Type = "simple";
+            ExecStart = "${busybox} sh ${../device/trial.sh} ${toString cfg.trial.minutes} ${busybox} ${config.systemd.package}/bin/systemctl";
+            Restart = "on-failure";
+            OOMScoreAdjust = -1000;
+            # Not the journal: it may be what hangs.
+            StandardOutput = "null";
+            StandardError = "null";
+          };
+          path = lib.mkForce [ ];
         };
         users.motd = lib.mkDefault ''
           This is a trial: the tablet restarts ${toString cfg.trial.minutes} minutes after its start.

@@ -140,10 +140,13 @@ rescue() { # WHY SECONDS
 
 log "user space on $(uname -r)"
 usb &
+cable=$!
 wait_for_partitions || log "no internal storage"
 clear_recovery_command
 protect
-wait
+# Not a plain "wait": when this script has a child that somebody started before it, as in a
+# hand-over by kexec, BusyBox then waits for that one, for ever.
+wait "$cable"
 if has jingpad.rescue; then
   rescue "asked for on the command line" "$RESCUE_SECONDS"
 fi

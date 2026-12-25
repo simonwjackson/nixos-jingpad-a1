@@ -9,6 +9,12 @@ Power ─ bootloader (Unisoc U-Boot) ─┬─ boot      Android, or NixOS
 
 ## The bootloader
 
+> [!CAUTION]
+> **A start by the bootloader is not safe yet, with either kernel:** after it, 3 to 100 of 114,228
+> files were damaged in memory in most passes that read them from the internal storage, while the
+> storage itself was clean and a start by a handover from the vendor's kernel showed next to none (one
+> tablet, linux-perpetua, 2026-12-25; Linux 7.3.6 has the same storage driver, and a repair is not tested yet).
+
 It is Unisoc's U-Boot in the tablet's flash. Nothing here replaces it. These facts come
 from reading its code in the ROM `1.0.0002.011`. Those with a ✅ were also seen on the
 tablet.

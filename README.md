@@ -23,6 +23,9 @@ change, and Android can stay on the tablet.
 > [!CAUTION]
 > **Nobody has used this as their system yet.**
 >
+> - **A start by the tablet's bootloader is not safe yet, with either kernel**, and that is how the
+>   rescue and an installed NixOS start: some files then arrive damaged in memory when they are read
+>   from the storage (seen on one tablet with linux-perpetua; Linux 7.3.6 has the same driver for it).
 > - The drivers have passed their checks on one tablet, in test runs of 12 to 70
 >   minutes. In those runs the vendor's kernel started first and then handed over to this one.
 > - The tablet's bootloader has started this kernel **once**, in a restart and not from
